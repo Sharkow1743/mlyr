@@ -5,17 +5,19 @@ use crate::convert::ConversionError;
 #[cfg(feature = "lrc")]
 use crate::convert::Lrc;
 use crate::convert::LyricsConverter;
+#[cfg(feature = "richsync")]
+use crate::convert::Richsync;
 #[cfg(feature = "ttml")]
 use crate::convert::Ttml;
 use crate::fetch::{FetchContext, FetchError, FetchedMetadata, Key, RawCandidate, TrackQuery};
 use crate::model::{Mlyr, Source};
 
-use super::{LyricsProvider, append_query, parse_retry_after, read_error_body, read_json_response};
+use super::{LyricsProvider, parse_retry_after, read_error_body, read_json_response};
 
 const DEFAULT_BASE_URL: &str = "https://unison.betterlyrics.org";
 
 pub const KEY_YOUTUBE_ID: Key<String> = Key::new("youtube_id");
-pub const KEY_ISRC: Key<String> = Key::new("isrc");
+pub const KEY_UNISON_ISRC: Key<String> = crate::fetch::KEY_ISRC;
 pub const KEY_SPOTIFY_ID: Key<String> = Key::new("spotify_id");
 pub const KEY_APPLE_MUSIC_ID: Key<String> = Key::new("apple_music_id");
 pub const KEY_TIDAL_ID: Key<String> = Key::new("tidal_id");
@@ -87,6 +89,13 @@ impl UnisonProvider {
         if let Some(isrc) = item.isrc.filter(|s| !s.trim().is_empty()) {
             sources.push(Source::new("id", Some("isrc".to_string()), Some(isrc)));
         }
+        if let Some(vid) = item.video_id.as_deref().filter(|v| !v.trim().is_empty()) {
+            sources.push(Source::new(
+                "id",
+                Some("youtube".to_string()),
+                Some(vid.to_string()),
+            ));
+        }
 
         let fetched_meta = FetchedMetadata {
             title: item.song,
@@ -113,7 +122,7 @@ impl UnisonProvider {
     ) -> Result<Option<RawCandidate>, FetchError> {
         for (key, param_name) in [
             (&KEY_YOUTUBE_ID, "v"),
-            (&KEY_ISRC, "isrc"),
+            (&crate::fetch::KEY_ISRC, "isrc"),
             (&KEY_SPOTIFY_ID, "spotify"),
             (&KEY_APPLE_MUSIC_ID, "apple_music"),
             (&KEY_TIDAL_ID, "tidal"),
@@ -161,7 +170,6 @@ impl UnisonProvider {
             }
         }
 
-        // Relaxed query: song + artist only
         let params = vec![
             ("song", query.title.clone()),
             ("artist", query.artist.clone()),
@@ -174,18 +182,19 @@ impl UnisonProvider {
         params: &[(&str, String)],
         ctx: &FetchContext,
     ) -> Result<Option<RawCandidate>, FetchError> {
-        let url = append_query(&format!("{}/lyrics", self.base_url), params);
-        let resp = ctx.get(&url).send().await?;
+        let url = format!("{}/lyrics", self.base_url);
+        let resp = ctx.get(&url).query(params).send().await?;
         let status = resp.status();
 
         if status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
-            let retry_after = parse_retry_after(&resp);
-            if status == StatusCode::TOO_MANY_REQUESTS || retry_after.is_some() {
-                return Err(FetchError::RateLimited { retry_after });
-            }
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || (status == StatusCode::SERVICE_UNAVAILABLE && parse_retry_after(&resp).is_some())
+        {
+            return Err(FetchError::RateLimited {
+                retry_after: parse_retry_after(&resp),
+            });
         }
         if !status.is_success() {
             return Err(FetchError::InvalidResponse {
@@ -216,18 +225,19 @@ impl UnisonProvider {
         }
         let params = vec![("q", q)];
 
-        let url = append_query(&format!("{}/lyrics/search", self.base_url), &params);
-        let resp = ctx.get(&url).send().await?;
+        let url = format!("{}/lyrics/search", self.base_url);
+        let resp = ctx.get(&url).query(&params).send().await?;
         let status = resp.status();
 
         if status == StatusCode::NOT_FOUND {
             return Ok(Vec::new());
         }
-        if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE {
-            let retry_after = parse_retry_after(&resp);
-            if status == StatusCode::TOO_MANY_REQUESTS || retry_after.is_some() {
-                return Err(FetchError::RateLimited { retry_after });
-            }
+        if status == StatusCode::TOO_MANY_REQUESTS
+            || (status == StatusCode::SERVICE_UNAVAILABLE && parse_retry_after(&resp).is_some())
+        {
+            return Err(FetchError::RateLimited {
+                retry_after: parse_retry_after(&resp),
+            });
         }
         if !status.is_success() {
             return Err(FetchError::InvalidResponse {
@@ -298,6 +308,13 @@ impl LyricsProvider for UnisonProvider {
                 format_name: "Unison",
                 message: "LRC support is disabled (enable the 'lrc' feature)".to_string(),
             }),
+            #[cfg(feature = "richsync")]
+            Some("richsync") => Richsync::to_mlyr(Richsync(raw.payload.clone())),
+            #[cfg(not(feature = "richsync"))]
+            Some("richsync") => Err(ConversionError::InvalidFormat {
+                format_name: "Unison",
+                message: "Richsync support is disabled (enable the 'richsync' feature)".to_string(),
+            }),
             Some("plain") => Err(ConversionError::InvalidFormat {
                 format_name: "Unison",
                 message: "Plain unsynced lyrics are not supported".to_string(),
@@ -307,13 +324,28 @@ impl LyricsProvider for UnisonProvider {
                 if raw.payload.trim_start().starts_with('<') {
                     return Ttml::to_mlyr(Ttml(raw.payload.clone()));
                 }
+                #[cfg(feature = "richsync")]
+                if raw.payload.trim_start().starts_with('{')
+                    || raw.payload.trim_start().starts_with('[')
+                {
+                    return Richsync::to_mlyr(Richsync(raw.payload.clone()));
+                }
                 #[cfg(feature = "lrc")]
                 {
                     Lrc::to_mlyr(Lrc(raw.payload.clone()))
                 }
                 #[cfg(not(feature = "lrc"))]
+                #[cfg(feature = "ttml")]
                 {
                     Ttml::to_mlyr(Ttml(raw.payload.clone()))
+                }
+                #[cfg(not(feature = "lrc"))]
+                #[cfg(not(feature = "ttml"))]
+                {
+                    Err(ConversionError::InvalidFormat {
+                        format_name: "Unison",
+                        message: "No compatible lyrics parser feature enabled".to_string(),
+                    })
                 }
             }
         }

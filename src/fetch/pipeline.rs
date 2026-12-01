@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::stream::{FuturesUnordered, Stream};
@@ -44,35 +45,18 @@ pub fn default_postprocess(provider_id: &str, builder: &mut MlyrBuilder, raw: &R
         }
     }
 
-    if builder.metadata_mut().length.is_none() {
-        if let Some(track_len) = raw.fetched_meta.length {
-            if track_len >= Duration::from_millis(1) {
-                let can_clamp_all = builder.lines_mut().iter().all(|l| {
-                    if l.end() <= track_len {
-                        return true;
-                    }
-                    if l.offset >= track_len {
-                        return false;
-                    }
-                    let new_dur = track_len - l.offset;
-                    let min_dur = l
-                        .segments
-                        .last()
-                        .map(|s| s.offset)
-                        .unwrap_or(Duration::ZERO)
-                        .max(Duration::from_millis(1));
-                    new_dur >= min_dur
-                });
+    let max_line_end = builder
+        .lines_mut()
+        .iter()
+        .map(|l| l.end())
+        .max()
+        .unwrap_or(Duration::ZERO);
 
-                if can_clamp_all {
-                    for line in builder.lines_mut().iter_mut() {
-                        if line.end() > track_len {
-                            line.duration = track_len - line.offset;
-                        }
-                    }
-                    builder.metadata_mut().length = Some(track_len);
-                }
-            }
+    let target_len = builder.metadata_mut().length.or(raw.fetched_meta.length);
+
+    if let Some(track_len) = target_len {
+        if track_len >= Duration::from_millis(1) {
+            builder.metadata_mut().length = Some(track_len.max(max_line_end));
         }
     }
 }
@@ -100,6 +84,7 @@ pub async fn run_provider<P: DynLyricsProvider + ?Sized>(
         scorer,
         scorer_extensions,
         pass_threshold,
+        None,
     )
     .await
 }
@@ -111,6 +96,7 @@ async fn run_provider_with_queries<P: DynLyricsProvider + ?Sized>(
     scorer: Option<&dyn Scorer>,
     scorer_extensions: &ScorerExtensions,
     pass_threshold: f32,
+    abort_signal: Option<Arc<AtomicBool>>,
 ) -> Result<Vec<ScoredCandidate>, FetchError> {
     let default_scorer = DefaultScorer;
     let active_scorer: &dyn Scorer = scorer.unwrap_or(&default_scorer);
@@ -121,8 +107,22 @@ async fn run_provider_with_queries<P: DynLyricsProvider + ?Sized>(
     let mut last_error: Option<FetchError> = None;
 
     for current_query in &queries {
+        if let Some(ref signal) = abort_signal {
+            if signal.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+
         let raw_candidates = match provider.fetch_dyn(current_query, ctx).await {
-            Ok(cands) => cands,
+            Ok(cands) => {
+                if last_error
+                    .as_ref()
+                    .map_or(false, |e| !matches!(e, FetchError::RateLimited { .. }))
+                {
+                    last_error = None;
+                }
+                cands
+            }
             Err(err) => {
                 let is_rate_limited = matches!(err, FetchError::RateLimited { .. });
                 last_error = Some(err);
@@ -136,15 +136,27 @@ async fn run_provider_with_queries<P: DynLyricsProvider + ?Sized>(
         for mut raw in raw_candidates {
             provider.preprocess(&mut raw);
 
-            let Ok(mlyr) = provider.parse(&raw) else {
-                continue;
+            let mlyr = match provider.parse(&raw) {
+                Ok(m) => m,
+                Err(err) => {
+                    if last_error.is_none() {
+                        last_error = Some(FetchError::Parse(err));
+                    }
+                    continue;
+                }
             };
 
             let mut builder = mlyr.into_builder();
             provider.postprocess(&mut builder, &raw);
 
-            let Ok(mlyr) = builder.build() else {
-                continue;
+            let mlyr = match builder.build() {
+                Ok(m) => m,
+                Err(err) => {
+                    if last_error.is_none() {
+                        last_error = Some(FetchError::Validation(err));
+                    }
+                    continue;
+                }
             };
 
             let score = active_scorer.score(
@@ -160,21 +172,26 @@ async fn run_provider_with_queries<P: DynLyricsProvider + ?Sized>(
 
             if !pass_threshold.is_nan() && score >= pass_threshold {
                 hit_threshold = true;
+                if let Some(ref signal) = abort_signal {
+                    signal.store(true, Ordering::Relaxed);
+                }
             }
 
-            // Deduplicate matching lyrics lines and title/artist
             if let Some(existing) = results.iter_mut().find(|c| {
-                c.mlyr.lyrics == mlyr.lyrics
+                c.mlyr.lines().len() == mlyr.lines().len()
+                    && c.mlyr.lyrics == mlyr.lyrics
                     && c.mlyr.metadata().and_then(|m| m.title.as_deref())
                         == mlyr.metadata().and_then(|m| m.title.as_deref())
                     && c.mlyr.metadata().and_then(|m| m.artist.as_deref())
                         == mlyr.metadata().and_then(|m| m.artist.as_deref())
             }) {
                 if score > existing.score {
-                    existing.score = score;
-                    if existing.source_url.is_none() {
-                        existing.source_url = raw.source_url;
-                    }
+                    *existing = ScoredCandidate {
+                        mlyr,
+                        score,
+                        provider_id: provider_id.clone(),
+                        source_url: raw.source_url.or_else(|| existing.source_url.clone()),
+                    };
                 }
             } else {
                 results.push(ScoredCandidate {
@@ -212,9 +229,11 @@ pub fn fetch_stream<'a>(
 ) -> impl Stream<Item = (String, Result<Vec<ScoredCandidate>, FetchError>)> + Send + 'a {
     let queries = build_query_list(query, normalizer);
     let futures = FuturesUnordered::new();
+    let abort_signal = Arc::new(AtomicBool::new(false));
 
     for provider in providers {
         let queries = queries.clone();
+        let abort_signal = Arc::clone(&abort_signal);
         futures.push(async move {
             let id = provider.id().to_string();
             let res = run_provider_with_queries(
@@ -224,6 +243,7 @@ pub fn fetch_stream<'a>(
                 scorer,
                 scorer_extensions,
                 pass_threshold,
+                Some(abort_signal),
             )
             .await;
             (id, res)

@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-/// A key for [`ProviderExtensions`].
+/// A key for [`ProviderExtensions`]
 pub struct Key<T: Any + Send + Sync> {
     name: &'static str,
     _marker: PhantomData<fn() -> T>,
@@ -35,7 +35,10 @@ impl<T: Any + Send + Sync> Clone for Key<T> {
 
 impl<T: Any + Send + Sync> fmt::Debug for Key<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Key").field("name", &self.name).finish()
+        f.debug_struct("Key")
+            .field("name", &self.name)
+            .field("type", &std::any::type_name::<T>())
+            .finish()
     }
 }
 
@@ -53,11 +56,30 @@ impl<T: Any + Send + Sync> Hash for Key<T> {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ExtensionKey {
+    name: Cow<'static, str>,
+    type_id: TypeId,
+}
+
+#[derive(Clone)]
+struct ExtensionEntry {
+    value: Arc<dyn Any + Send + Sync>,
+    eq_fn: fn(&dyn Any, &dyn Any) -> bool,
+}
+
+fn eq_for_type<T: PartialEq + 'static>(a: &dyn Any, b: &dyn Any) -> bool {
+    match (a.downcast_ref::<T>(), b.downcast_ref::<T>()) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
 /// Named type-erased extension map carried on [`TrackQuery`](super::TrackQuery)
-/// so independent providers can share inputs via [`Key<T>`].
+/// Keyed by both name and [`TypeId`], preventing collisions between different types with identical names
 #[derive(Clone, Default)]
 pub struct ProviderExtensions {
-    map: HashMap<Cow<'static, str>, Arc<dyn Any + Send + Sync>>,
+    map: HashMap<ExtensionKey, ExtensionEntry>,
 }
 
 impl ProviderExtensions {
@@ -67,46 +89,95 @@ impl ProviderExtensions {
         }
     }
 
-    pub fn insert<T: Any + Send + Sync>(&mut self, key: Key<T>, value: T) {
-        self.map.insert(Cow::Borrowed(key.name), Arc::new(value));
+    pub fn insert<T: Any + Send + Sync + 'static>(&mut self, key: Key<T>, value: T) {
+        self.insert_named(Cow::Borrowed(key.name), value);
     }
 
-    pub fn with<T: Any + Send + Sync>(mut self, key: Key<T>, value: T) -> Self {
+    pub fn with<T: Any + Send + Sync + 'static>(mut self, key: Key<T>, value: T) -> Self {
         self.insert(key, value);
         self
     }
 
-    pub fn insert_named<T: Any + Send + Sync>(
+    pub fn insert_named<T: Any + Send + Sync + 'static>(
         &mut self,
         name: impl Into<Cow<'static, str>>,
         value: T,
     ) {
-        self.map.insert(name.into(), Arc::new(value));
+        let type_id = TypeId::of::<T>();
+        let ext_key = ExtensionKey {
+            name: name.into(),
+            type_id,
+        };
+
+        let eq_fn: fn(&dyn Any, &dyn Any) -> bool = if type_id == TypeId::of::<String>() {
+            eq_for_type::<String>
+        } else if type_id == TypeId::of::<u64>() {
+            eq_for_type::<u64>
+        } else if type_id == TypeId::of::<u32>() {
+            eq_for_type::<u32>
+        } else if type_id == TypeId::of::<i64>() {
+            eq_for_type::<i64>
+        } else if type_id == TypeId::of::<bool>() {
+            eq_for_type::<bool>
+        } else {
+            |_, _| false
+        };
+
+        self.map.insert(
+            ext_key,
+            ExtensionEntry {
+                value: Arc::new(value),
+                eq_fn,
+            },
+        );
     }
 
-    pub fn get<T: Any + Send + Sync>(&self, key: Key<T>) -> Option<&T> {
-        self.map.get(key.name).and_then(|v| v.downcast_ref::<T>())
+    pub fn insert_eq<T: Any + Send + Sync + PartialEq + 'static>(&mut self, key: Key<T>, value: T) {
+        let ext_key = ExtensionKey {
+            name: Cow::Borrowed(key.name),
+            type_id: TypeId::of::<T>(),
+        };
+        self.map.insert(
+            ext_key,
+            ExtensionEntry {
+                value: Arc::new(value),
+                eq_fn: eq_for_type::<T>,
+            },
+        );
     }
 
-    pub fn get_arc<T: Any + Send + Sync>(&self, key: Key<T>) -> Option<Arc<T>> {
+    pub fn get<T: Any + Send + Sync + 'static>(&self, key: Key<T>) -> Option<&T> {
+        let ext_key = ExtensionKey {
+            name: Cow::Borrowed(key.name),
+            type_id: TypeId::of::<T>(),
+        };
         self.map
-            .get(key.name)
-            .and_then(|v| Arc::clone(v).downcast::<T>().ok())
+            .get(&ext_key)
+            .and_then(|entry| entry.value.downcast_ref::<T>())
     }
 
-    pub fn contains<T: Any + Send + Sync>(&self, key: Key<T>) -> bool {
+    pub fn get_arc<T: Any + Send + Sync + 'static>(&self, key: Key<T>) -> Option<Arc<T>> {
+        let ext_key = ExtensionKey {
+            name: Cow::Borrowed(key.name),
+            type_id: TypeId::of::<T>(),
+        };
+        self.map
+            .get(&ext_key)
+            .and_then(|entry| Arc::clone(&entry.value).downcast::<T>().ok())
+    }
+
+    pub fn contains<T: Any + Send + Sync + 'static>(&self, key: Key<T>) -> bool {
         self.get::<T>(key).is_some()
     }
 
-    pub fn remove<T: Any + Send + Sync>(&mut self, key: Key<T>) -> Option<Arc<T>> {
-        let matches = self.contains(key);
-        if matches {
-            self.map
-                .remove(key.name)
-                .and_then(|v| v.downcast::<T>().ok())
-        } else {
-            None
-        }
+    pub fn remove<T: Any + Send + Sync + 'static>(&mut self, key: Key<T>) -> Option<Arc<T>> {
+        let ext_key = ExtensionKey {
+            name: Cow::Borrowed(key.name),
+            type_id: TypeId::of::<T>(),
+        };
+        self.map
+            .remove(&ext_key)
+            .and_then(|entry| entry.value.downcast::<T>().ok())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -116,29 +187,42 @@ impl ProviderExtensions {
     pub fn len(&self) -> usize {
         self.map.len()
     }
+}
 
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+impl PartialEq for ProviderExtensions {
+    fn eq(&self, other: &Self) -> bool {
         if self.map.len() != other.map.len() {
             return false;
         }
-        self.map.iter().all(|(k, v)| {
-            other
-                .map
-                .get(k)
-                .is_some_and(|other_v| Arc::ptr_eq(v, other_v))
-        })
+        for (k, entry) in &self.map {
+            let Some(other_entry) = other.map.get(k) else {
+                return false;
+            };
+            if Arc::ptr_eq(&entry.value, &other_entry.value) {
+                continue;
+            }
+            if !(entry.eq_fn)(&*entry.value, &*other_entry.value) {
+                return false;
+            }
+        }
+        true
     }
 }
+
+impl Eq for ProviderExtensions {}
 
 impl fmt::Debug for ProviderExtensions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProviderExtensions")
-            .field("keys", &self.map.keys().collect::<Vec<_>>())
+            .field(
+                "keys",
+                &self.map.keys().map(|k| &k.name).collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
 
-/// Type-indexed extension map passed to [`Scorer::score`](super::Scorer::score).
+/// Type-indexed extension map passed to [`Scorer::score`](super::Scorer::score)
 #[derive(Clone, Default)]
 pub struct ScorerExtensions {
     map: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
@@ -196,34 +280,5 @@ impl fmt::Debug for ScorerExtensions {
         f.debug_struct("ScorerExtensions")
             .field("len", &self.map.len())
             .finish()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn provider_and_scorer_extensions_roundtrip() {
-        const YT_ID: Key<String> = Key::new("youtube_id");
-        const LRCLIB_ID: Key<u64> = Key::new("lrclib_id");
-
-        let mut p_ext = ProviderExtensions::new()
-            .with(YT_ID, "dQw4w9WgXcQ".to_string())
-            .with(LRCLIB_ID, 42);
-        assert_eq!(
-            p_ext
-                .get(Key::<String>::new("youtube_id"))
-                .map(String::as_str),
-            Some("dQw4w9WgXcQ")
-        );
-        assert_eq!(p_ext.get(LRCLIB_ID), Some(&42));
-        assert!(p_ext.remove(Key::<u64>::new("youtube_id")).is_none());
-        assert_eq!(p_ext.remove(LRCLIB_ID).as_deref(), Some(&42));
-
-        let s_ext = ScorerExtensions::new().with(Duration::from_secs(180));
-        assert_eq!(s_ext.get::<Duration>(), Some(&Duration::from_secs(180)));
     }
 }

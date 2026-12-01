@@ -13,13 +13,12 @@ use crate::convert::{ConversionError, LyricsConverter};
 use crate::fetch::{FetchContext, FetchError, FetchedMetadata, Key, RawCandidate, TrackQuery};
 use crate::model::{Mlyr, Source};
 
-use super::{LyricsProvider, append_query, parse_retry_after, read_error_body, read_json_response};
+use super::{LyricsProvider, parse_retry_after, read_error_body, read_json_response};
 
 const DEFAULT_INTERNAL_BASE_URL: &str = "https://apic.musixmatch.com/ws/1.1";
 const DEFAULT_INTERNAL_APP_ID: &str = "android-player-v1.0";
 const DEFAULT_API_BASE_URL: &str = "https://api.musixmatch.com/ws/1.1";
 
-pub const KEY_ISRC: Key<String> = Key::new("isrc");
 pub const KEY_MXM_TRACK_ID: Key<String> = Key::new("musixmatch_track_id");
 pub const KEY_COMMONTRACK_ID: Key<String> = Key::new("commontrack_id");
 pub const KEY_MXM_TRACK_ID_U64: Key<u64> = Key::new("musixmatch_track_id");
@@ -153,7 +152,7 @@ impl MusixmatchProvider {
         {
             params.push(("commontrack_id", ct_id));
         }
-        if let Some(isrc) = query.extensions.get(KEY_ISRC) {
+        if let Some(isrc) = query.extensions.get(crate::fetch::KEY_ISRC) {
             params.push(("track_isrc", isrc.clone()));
         }
         if !query.title.trim().is_empty() {
@@ -257,8 +256,8 @@ impl MusixmatchProvider {
         cookie: Option<&str>,
         ctx: &FetchContext,
     ) -> Result<(MethodOutcome, Option<String>), FetchError> {
-        let url = append_query(&format!("{}/{method}", self.base_url), params);
-        let mut req = ctx.get(&url);
+        let url = format!("{}/{method}", self.base_url);
+        let mut req = ctx.get(&url).query(params);
         if let Some(c) = cookie {
             if !ctx.headers().contains_key(reqwest::header::COOKIE) {
                 req = req.header(reqwest::header::COOKIE, c);
@@ -346,7 +345,13 @@ impl MusixmatchProvider {
         query: &TrackQuery,
         ctx: &FetchContext,
     ) -> Result<Vec<RawCandidate>, FetchError> {
-        let hits = self.fetch_macro_once(query, true, ctx).await?;
+        let hits = match self.fetch_macro_once(query, true, ctx).await {
+            Ok(h) => h,
+            Err(FetchError::RateLimited { retry_after }) => {
+                return Err(FetchError::RateLimited { retry_after });
+            }
+            Err(_) => Vec::new(),
+        };
         if !hits.is_empty() {
             return Ok(hits);
         }
@@ -354,7 +359,13 @@ impl MusixmatchProvider {
         let has_extra_filters = query.album.as_deref().is_some_and(|a| !a.trim().is_empty())
             || query.duration.is_some();
         if has_extra_filters && !query.title.trim().is_empty() && !query.artist.trim().is_empty() {
-            let relaxed = self.fetch_macro_once(query, false, ctx).await?;
+            let relaxed = match self.fetch_macro_once(query, false, ctx).await {
+                Ok(h) => h,
+                Err(FetchError::RateLimited { retry_after }) => {
+                    return Err(FetchError::RateLimited { retry_after });
+                }
+                Err(_) => Vec::new(),
+            };
             if !relaxed.is_empty() {
                 return Ok(relaxed);
             }
@@ -374,6 +385,7 @@ impl MusixmatchProvider {
         ctx: &FetchContext,
     ) -> Result<Vec<RawCandidate>, FetchError> {
         let mut failed_token: Option<String> = None;
+        let mut last_err = None;
 
         for _attempt in 0..2 {
             let session = match &self.auth {
@@ -411,7 +423,6 @@ impl MusixmatchProvider {
                         return Ok(candidates);
                     }
 
-                    // Inspect macro subcalls for errors
                     if let Some(err_status) = check_macro_subcalls(&body) {
                         match err_status {
                             MacroSubcallStatus::RateLimited => {
@@ -445,7 +456,7 @@ impl MusixmatchProvider {
                         failed_token = session.map(|s| s.token);
                         continue;
                     }
-                    return Err(FetchError::InvalidResponse {
+                    last_err = Some(FetchError::InvalidResponse {
                         status: Some(401),
                         message: format!(
                             "Musixmatch rejected request for macro.subtitles.get{}",
@@ -456,7 +467,13 @@ impl MusixmatchProvider {
             }
         }
 
-        Ok(Vec::new())
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        Err(FetchError::InvalidResponse {
+            status: Some(401),
+            message: "Failed to authenticate or renew Musixmatch session".to_string(),
+        })
     }
 
     async fn fetch_search_fallback(
@@ -464,17 +481,23 @@ impl MusixmatchProvider {
         query: &TrackQuery,
         ctx: &FetchContext,
     ) -> Result<Vec<RawCandidate>, FetchError> {
-        let session = match &self.auth {
+        let (token, cookie) = match &self.auth {
             MusixmatchAuth::Anonymous { .. } => {
-                Some(self.ensure_anonymous_session(ctx, None).await?)
+                let session = self.ensure_anonymous_session(ctx, None).await?;
+                (Some(session.token), session.cookie)
             }
-            MusixmatchAuth::UserToken { .. } | MusixmatchAuth::ApiKey(_) => None,
+            MusixmatchAuth::UserToken { token, .. } => {
+                let guard = self.cached_session.lock().await;
+                let cookie = guard.as_ref().and_then(|s| s.cookie.clone());
+                (Some(token.clone()), cookie)
+            }
+            MusixmatchAuth::ApiKey(_) => (None, None),
         };
-        let token = session.as_ref().map(|s| s.token.as_str());
-        let cookie = session.as_ref().and_then(|s| s.cookie.as_deref());
+        let token_ref = token.as_deref();
+        let cookie_ref = cookie.as_deref();
 
         let mut params = Vec::new();
-        self.base_params(&mut params, token);
+        self.base_params(&mut params, token_ref);
         if !query.title.trim().is_empty() {
             params.push(("q_track", query.title.clone()));
         }
@@ -486,7 +509,7 @@ impl MusixmatchProvider {
         params.push(("page_size", "5".to_string()));
 
         let Some(body) = self
-            .call_method("track.search", &params, cookie, ctx)
+            .call_method("track.search", &params, cookie_ref, ctx)
             .await?
         else {
             return Ok(Vec::new());
@@ -508,7 +531,7 @@ impl MusixmatchProvider {
 
         for track in tracks.into_iter().take(3) {
             let cands = self
-                .fetch_track_lyrics_by_id(track, token, cookie, ctx)
+                .fetch_track_lyrics_by_id(track, token_ref, cookie_ref, ctx)
                 .await?;
             if !cands.is_empty() {
                 return Ok(cands);

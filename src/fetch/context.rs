@@ -5,7 +5,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 const DEFAULT_USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Shared HTTP client configuration passed to [`LyricsProvider::fetch`](super::LyricsProvider::fetch).
+/// Shared HTTP client configuration passed to [`LyricsProvider::fetch`](super::LyricsProvider::fetch)
 #[derive(Debug, Clone)]
 pub struct FetchContext {
     client: reqwest::Client,

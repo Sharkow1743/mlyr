@@ -21,18 +21,22 @@ pub use normalize::{NoopNormalizer, QueryNormalizer, build_query_list};
 pub use pipeline::{default_postprocess, fetch_stream, run_provider};
 #[cfg(feature = "fetch")]
 pub use providers::{DynLyricsProvider, LyricsProvider};
-#[cfg(all(feature = "fetch", any(feature = "ttml", feature = "lrc")))]
+
+pub use types::KEY_ISRC;
+
+#[cfg(feature = "fetch-unison")]
 pub use providers::{
     KEY_APPLE_MUSIC_ID, KEY_SPOTIFY_ID, KEY_TIDAL_ID, KEY_UNISON_ISRC, KEY_YOUTUBE_ID,
     UnisonProvider,
 };
-#[cfg(all(feature = "fetch", any(feature = "richsync", feature = "lrc")))]
+#[cfg(feature = "fetch-musixmatch")]
 pub use providers::{
-    KEY_COMMONTRACK_ID, KEY_COMMONTRACK_ID_U64, KEY_ISRC, KEY_MXM_TRACK_ID, KEY_MXM_TRACK_ID_U64,
+    KEY_COMMONTRACK_ID, KEY_COMMONTRACK_ID_U64, KEY_MXM_TRACK_ID, KEY_MXM_TRACK_ID_U64,
     MusixmatchAuth, MusixmatchProvider,
 };
-#[cfg(all(feature = "fetch", feature = "lrc"))]
+#[cfg(feature = "fetch-lrclib")]
 pub use providers::{KEY_LRCLIB_ID_STR, KEY_LRCLIB_ID_U64, LrclibProvider};
+
 pub use scoring::{DefaultScorer, Scorer};
 pub use types::{FetchedMetadata, RawCandidate, TrackQuery};
 

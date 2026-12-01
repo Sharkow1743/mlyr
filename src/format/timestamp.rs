@@ -58,7 +58,7 @@ impl FromStr for SignedTimestamp {
     }
 }
 
-/// Parses an unsigned MLYR `Timestamp` (`[m:][s][.f]`) into a millisecond-precision [`Duration`].
+/// Parses an unsigned MLYR `Timestamp` (`[m:][s][.f]`) into a millisecond-precision [`Duration`]
 pub fn parse_timestamp(input: &str) -> Result<Duration, FormatError> {
     if input.is_empty() {
         return Ok(Duration::ZERO);

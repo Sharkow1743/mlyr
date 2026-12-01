@@ -7,7 +7,7 @@ use crate::convert::Lrc;
 use crate::fetch::{FetchContext, FetchError, FetchedMetadata, Key, RawCandidate, TrackQuery};
 use crate::model::Source;
 
-use super::{LyricsProvider, append_query, parse_retry_after, read_error_body, read_json_response};
+use super::{LyricsProvider, parse_retry_after, read_error_body, read_json_response};
 
 const DEFAULT_BASE_URL: &str = "https://lrclib.net";
 
@@ -136,8 +136,8 @@ impl LrclibProvider {
             }
         }
 
-        let url = append_query(&format!("{}/api/get", self.base_url), &params);
-        let resp = ctx.get(&url).send().await?;
+        let url = format!("{}/api/get", self.base_url);
+        let resp = ctx.get(&url).query(&params).send().await?;
         let status = resp.status();
 
         if status == StatusCode::NOT_FOUND {
@@ -167,7 +167,6 @@ impl LrclibProvider {
         ctx: &FetchContext,
     ) -> Result<Vec<RawCandidate>, FetchError> {
         if !query.title.trim().is_empty() && !query.artist.trim().is_empty() {
-            // First attempt with album if available
             if let Some(ref album) = query.album {
                 if !album.trim().is_empty() {
                     let params = vec![
@@ -182,7 +181,6 @@ impl LrclibProvider {
                 }
             }
 
-            // Fallback: search without album
             let params = vec![
                 ("track_name", query.title.clone()),
                 ("artist_name", query.artist.clone()),
@@ -207,8 +205,8 @@ impl LrclibProvider {
         params: &[(&str, String)],
         ctx: &FetchContext,
     ) -> Result<Vec<RawCandidate>, FetchError> {
-        let url = append_query(&format!("{}/api/search", self.base_url), params);
-        let resp = ctx.get(&url).send().await?;
+        let url = format!("{}/api/search", self.base_url);
+        let resp = ctx.get(&url).query(params).send().await?;
         let status = resp.status();
 
         if status == StatusCode::NOT_FOUND {

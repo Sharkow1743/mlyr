@@ -5,7 +5,9 @@ use crate::model::Source;
 
 use super::{Key, ProviderExtensions};
 
-#[derive(Debug, Clone, Default)]
+pub const KEY_ISRC: Key<String> = Key::new("isrc");
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackQuery {
     pub title: String,
     pub artist: String,
@@ -35,7 +37,7 @@ impl TrackQuery {
         self
     }
 
-    pub fn with_extension<T: Any + Send + Sync>(mut self, key: Key<T>, value: T) -> Self {
+    pub fn with_extension<T: Any + Send + Sync + 'static>(mut self, key: Key<T>, value: T) -> Self {
         self.extensions.insert(key, value);
         self
     }

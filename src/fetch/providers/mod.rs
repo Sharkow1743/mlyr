@@ -1,20 +1,20 @@
-#[cfg(feature = "lrc")]
+#[cfg(feature = "fetch-lrclib")]
 pub mod lrclib;
-#[cfg(any(feature = "richsync", feature = "lrc"))]
+#[cfg(feature = "fetch-musixmatch")]
 pub mod musixmatch;
-#[cfg(any(feature = "ttml", feature = "lrc"))]
+#[cfg(feature = "fetch-unison")]
 pub mod unison;
 
-#[cfg(feature = "lrc")]
+#[cfg(feature = "fetch-lrclib")]
 pub use lrclib::{KEY_LRCLIB_ID_STR, KEY_LRCLIB_ID_U64, LrclibProvider};
-#[cfg(any(feature = "richsync", feature = "lrc"))]
+#[cfg(feature = "fetch-musixmatch")]
 pub use musixmatch::{
-    KEY_COMMONTRACK_ID, KEY_COMMONTRACK_ID_U64, KEY_ISRC, KEY_MXM_TRACK_ID, KEY_MXM_TRACK_ID_U64,
+    KEY_COMMONTRACK_ID, KEY_COMMONTRACK_ID_U64, KEY_MXM_TRACK_ID, KEY_MXM_TRACK_ID_U64,
     MusixmatchAuth, MusixmatchProvider,
 };
-#[cfg(any(feature = "ttml", feature = "lrc"))]
+#[cfg(feature = "fetch-unison")]
 pub use unison::{
-    KEY_APPLE_MUSIC_ID, KEY_ISRC as KEY_UNISON_ISRC, KEY_SPOTIFY_ID, KEY_TIDAL_ID, KEY_YOUTUBE_ID,
+    KEY_APPLE_MUSIC_ID, KEY_SPOTIFY_ID, KEY_TIDAL_ID, KEY_UNISON_ISRC, KEY_YOUTUBE_ID,
     UnisonProvider,
 };
 
@@ -97,13 +97,12 @@ impl<P: LyricsProvider> DynLyricsProvider for P {
     }
 }
 
-pub(super) fn parse_retry_after(resp: &Response) -> Option<Duration> {
+pub fn parse_retry_after(resp: &Response) -> Option<Duration> {
     let header_val = resp.headers().get(RETRY_AFTER)?.to_str().ok()?.trim();
     if let Ok(secs) = header_val.parse::<u64>() {
         return Some(Duration::from_secs(secs));
     }
 
-    // Try RFC 2822 / HTTP-date string
     if let Ok(target) = http_date_to_system_time(header_val) {
         if let Ok(duration) = target.duration_since(SystemTime::now()) {
             return Some(duration);
@@ -112,35 +111,46 @@ pub(super) fn parse_retry_after(resp: &Response) -> Option<Duration> {
     }
     None
 }
-/// Basic day-month-year RFC-9110 time parser
-fn http_date_to_system_time(s: &str) -> Result<SystemTime, ()> {
-    let parts: Vec<&str> = s.split_whitespace().collect();
-    if parts.len() < 5 {
+
+pub fn http_date_to_system_time(s: &str) -> Result<SystemTime, ()> {
+    let normalized: String = s
+        .chars()
+        .map(|c| if c == ',' || c == '-' { ' ' } else { c })
+        .collect();
+    let parts: Vec<&str> = normalized.split_whitespace().collect();
+    if parts.len() < 4 {
         return Err(());
     }
-    let (day_str, month_str, year_str, time_str) = if parts[0].ends_with(',') {
-        (parts[1], parts[2], parts[3], parts[4])
-    } else {
-        (parts[0], parts[1], parts[2], parts[3])
-    };
 
-    let day: u64 = day_str.parse().map_err(|_| ())?;
-    let year: u64 = year_str.parse().map_err(|_| ())?;
-    let month = match month_str.to_ascii_lowercase().as_str() {
-        "jan" => 1,
-        "feb" => 2,
-        "mar" => 3,
-        "apr" => 4,
-        "may" => 5,
-        "jun" => 6,
-        "jul" => 7,
-        "aug" => 8,
-        "sep" => 9,
-        "oct" => 10,
-        "nov" => 11,
-        "dec" => 12,
-        _ => return Err(()),
-    };
+    let mut day: Option<u64> = None;
+    let mut month: Option<u64> = None;
+    let mut year: Option<u64> = None;
+    let mut time_str: Option<&str> = None;
+
+    for part in parts {
+        if time_str.is_none() && part.contains(':') && part.split(':').count() == 3 {
+            time_str = Some(part);
+        } else if month.is_none() && is_month_str(part) {
+            month = Some(parse_month(part)?);
+        } else if let Ok(num) = part.parse::<u64>() {
+            if day.is_none() && (1..=31).contains(&num) {
+                day = Some(num);
+            } else if year.is_none() {
+                year = Some(if num < 70 {
+                    2000 + num
+                } else if num < 100 {
+                    1900 + num
+                } else {
+                    num
+                });
+            }
+        }
+    }
+
+    let day = day.ok_or(())?;
+    let month = month.ok_or(())?;
+    let year = year.ok_or(())?;
+    let time_str = time_str.ok_or(())?;
 
     let t_parts: Vec<&str> = time_str.split(':').collect();
     if t_parts.len() != 3 {
@@ -150,50 +160,64 @@ fn http_date_to_system_time(s: &str) -> Result<SystemTime, ()> {
     let min: u64 = t_parts[1].parse().map_err(|_| ())?;
     let sec: u64 = t_parts[2].parse().map_err(|_| ())?;
 
-    if year < 1970 {
+    if !(1970..=9999).contains(&year) || hour >= 24 || min >= 60 || sec >= 60 {
         return Err(());
     }
-    let mut days = (year - 1970) * 365 + (year - 1969) / 4;
-    let days_in_months = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    for m in 0..(month - 1) as usize {
-        days += days_in_months[m];
-    }
-    if month > 2 && (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) {
-        days += 1;
-    }
-    days += day - 1;
 
-    let total_secs = days * 86_400 + hour * 3600 + min * 60 + sec;
+    let days_before_year = |y: u64| -> u64 {
+        let y_prev = y - 1;
+        y_prev * 365 + y_prev / 4 - y_prev / 100 + y_prev / 400
+    };
+    let mut total_days = days_before_year(year) - days_before_year(1970);
+
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let mut days_in_months = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if is_leap {
+        days_in_months[1] = 29;
+    }
+
+    for m in 0..(month - 1) as usize {
+        total_days += days_in_months[m];
+    }
+    total_days += day - 1;
+
+    let total_secs = total_days * 86_400 + hour * 3_600 + min * 60 + sec;
     Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(total_secs))
 }
 
-pub(super) fn append_query(base: &str, params: &[(&str, String)]) -> String {
-    if params.is_empty() {
-        return base.to_string();
-    }
-    let mut out = String::from(base);
-    out.push(if base.contains('?') { '&' } else { '?' });
-    for (i, (k, v)) in params.iter().enumerate() {
-        if i > 0 {
-            out.push('&');
-        }
-        push_percent_encoded(&mut out, k);
-        out.push('=');
-        push_percent_encoded(&mut out, v);
-    }
-    out
+fn is_month_str(s: &str) -> bool {
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "jan"
+            | "feb"
+            | "mar"
+            | "apr"
+            | "may"
+            | "jun"
+            | "jul"
+            | "aug"
+            | "sep"
+            | "oct"
+            | "nov"
+            | "dec"
+    )
 }
 
-fn push_percent_encoded(out: &mut String, input: &str) {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    for &b in input.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0F) as usize] as char);
-        }
+fn parse_month(s: &str) -> Result<u64, ()> {
+    match s.to_ascii_lowercase().as_str() {
+        "jan" => Ok(1),
+        "feb" => Ok(2),
+        "mar" => Ok(3),
+        "apr" => Ok(4),
+        "may" => Ok(5),
+        "jun" => Ok(6),
+        "jul" => Ok(7),
+        "aug" => Ok(8),
+        "sep" => Ok(9),
+        "oct" => Ok(10),
+        "nov" => Ok(11),
+        "dec" => Ok(12),
+        _ => Err(()),
     }
 }
 
