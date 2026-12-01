@@ -7,7 +7,7 @@ use super::lines::LyricifyLines;
 use super::syllable::LyricifySyllable;
 
 define_lyrics_type!(
-    /// Lyricify Quick Export container format (`.lqe`).
+    /// Lyricify Quick Export container format (`.lqe`)
     pub struct LyricifyQuickExport;
 );
 

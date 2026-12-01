@@ -85,9 +85,9 @@ impl Mlyr {
         scorer.score(queries, self, provider_id, extensions)
     }
 
-    /// Shifts all lyric line offsets, preserving relative spacing.
-    /// Shifts are clamped to make sure line offsets don't become negative. Increases `metadata.length`, if needed.
-    /// Returns clamped offset.
+    /// Shifts all lyric line offsets, preserving relative spacing
+    /// Shifts are clamped to make sure line offsets don't become negative. Increases `metadata.length`, if needed
+    /// Returns clamped offset
     pub fn shift(&mut self, offset: impl Into<SignedTimestamp>) -> Duration {
         let offset = offset.into();
         if self.lyrics.lines.is_empty() || offset.magnitude.is_zero() {

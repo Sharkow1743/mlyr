@@ -8,7 +8,7 @@ use crate::{ConversionError, LyricsConverter, define_lyrics_type};
 use super::common::{MIN_LINE_DURATION, append_lyricify_metadata, try_parse_lyricify_metadata};
 
 define_lyrics_type!(
-    /// Lyricify Syllable format (`.lys`).
+    /// Lyricify Syllable format (`.lys`)
     pub struct LyricifySyllable;
 );
 
@@ -163,7 +163,7 @@ impl LyricsConverter for LyricifySyllable {
     }
 }
 
-/// Parses `syllable(start_ms,dur_ms)` tokens, handling literal parentheses inside lyric text.
+/// Parses `syllable(start_ms,dur_ms)` tokens, handling literal parentheses inside lyric text
 fn parse_lys_syllables(body: &str) -> Vec<(Duration, Duration, String)> {
     let mut out = Vec::new();
     let mut text_start = 0;

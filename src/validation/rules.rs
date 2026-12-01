@@ -9,7 +9,7 @@ const MAX_VOICES: usize = 4;
 
 impl Mlyr {
     /// Validates the document against all MLYR invariants, metadata bounds,
-    /// voice rules, segment bounds, and line concurrency constraints.
+    /// voice rules, segment bounds, and line concurrency constraints
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self.metadata.is_empty() && self.lyrics.lines.is_empty() {
             return Err(ValidationError::EmptyDocument);
@@ -132,7 +132,7 @@ impl Source {
 
 impl Line {
     /// Validates internal consistency of a single line (duration > 0, no overflow,
-    /// segments monotonic and bounded).
+    /// segments monotonic and bounded)
     pub fn validate_local(&self) -> Result<(), ValidationError> {
         if self.duration < Duration::from_millis(1) {
             return Err(ValidationError::NonPositiveDuration {

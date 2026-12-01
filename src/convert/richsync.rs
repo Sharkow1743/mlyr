@@ -19,7 +19,7 @@ struct RichSyncWord {
 }
 
 define_lyrics_type!(
-    /// Musixmatch's internal JSON-based format.
+    /// Musixmatch's internal JSON-based format
     pub struct Richsync;
 );
 

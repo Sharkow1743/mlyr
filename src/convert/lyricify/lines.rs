@@ -9,7 +9,7 @@ use super::common::{
 };
 
 define_lyrics_type!(
-    /// Lyricify Lines format (`.lyl`).
+    /// Lyricify Lines format (`.lyl`)
     pub struct LyricifyLines;
 );
 

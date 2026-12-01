@@ -73,7 +73,7 @@ pub(super) fn extract_voice_prefix(body: &str) -> (Option<String>, &str) {
         }
     }
 
-    // eLRC voice prefixes: `v1:`, `v2:`, `v1000:`, etc.
+    // eLRC voice prefixes: `v1:`, `v2:`, `v1000:`, etc
     if let Some(rest_after_v) = body.strip_prefix('v').or_else(|| body.strip_prefix('V')) {
         if let Some(colon_idx) = rest_after_v.find(':') {
             let digits = &rest_after_v[..colon_idx];
@@ -119,8 +119,8 @@ pub(super) fn contains_inline_word_timestamp(body: &str) -> bool {
     false
 }
 
-/// Parses inline `<ts>` (LRC A2 / eLRC) and `[ts]` (ESLyric / SPL) word timestamps.
-/// Returns `(segments, first_timestamp_seen, trailing_explicit_end_timestamp)`.
+/// Parses inline `<ts>` (LRC A2 / eLRC) and `[ts]` (ESLyric / SPL) word timestamps
+/// Returns `(segments, first_timestamp_seen, trailing_explicit_end_timestamp)`
 pub(super) fn parse_inline_segments(
     body: &str,
     line_offset: Option<Duration>,
