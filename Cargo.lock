@@ -778,7 +778,7 @@ version = "0.4.0"
 dependencies = [
  "futures",
  "lofty",
- "quick-xml",
+ "qiml",
  "reqwest",
  "serde",
  "serde_json",
@@ -857,13 +857,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "quick-xml"
-version = "0.42.0"
+name = "qiml"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+checksum = "9a6f7c0fd344797a5241c85331192e46c8c67fef299388e8cf9cee5aaa65cbab"
 dependencies = [
- "memchr",
  "serde",
+ "thiserror",
 ]
 
 [[package]]
@@ -992,6 +992,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -1214,6 +1215,18 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_urlencoded"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
+dependencies = [
+ "form_urlencoded",
+ "itoa",
+ "ryu",
+ "serde",
 ]
 
 [[package]]

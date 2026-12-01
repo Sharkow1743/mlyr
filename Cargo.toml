@@ -12,26 +12,53 @@ exclude = [
 ]
 
 [features]
-default = ["convert", "xml", "lrc", "lyricsfile", "ttml", "embedding", "fetch"]
-full = ["convert", "xml", "lrc", "lyricsfile", "ttml", "embedding", "richsync", "lyricify", "fetch"]
+default = [
+    "convert",
+    "qiml",
+    "lrc",
+    "lyricsfile",
+    "ttml",
+    "embedding",
+    "fetch",
+    "fetch-lrclib",
+    "fetch-musixmatch",
+    "fetch-unison",
+]
+full = [
+    "convert",
+    "qiml",
+    "lrc",
+    "lyricsfile",
+    "ttml",
+    "embedding",
+    "richsync",
+    "lyricify",
+    "fetch",
+    "fetch-lrclib",
+    "fetch-musixmatch",
+    "fetch-unison",
+]
 convert = []
 lrc = ["convert"]
 richsync = ["convert", "dep:serde", "dep:serde_json"]
 lyricsfile = ["convert", "dep:serde", "dep:serde_yaml_ng"]
 ttml = ["convert"]
 lyricify = ["convert"]
-xml = ["convert", "dep:quick-xml", "dep:serde"]
-embedding = ["xml", "dep:lofty"]
+qiml = ["convert", "dep:qiml", "dep:serde"]
+embedding = ["qiml", "dep:lofty"]
 fetch = ["convert", "dep:reqwest", "dep:futures", "dep:serde_json"]
+fetch-lrclib = ["fetch", "lrc"]
+fetch-musixmatch = ["fetch"]
+fetch-unison = ["fetch"]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
-quick-xml = { version = "0.42", features = ["serialize"], optional = true }
+qiml = { version = "0.1", optional = true }
 thiserror = "2.0"
 lofty = { version = "0.25", optional = true }
 serde_yaml_ng = { version = "0.10", optional = true }
-reqwest = { version = "0.13", optional = true, features = ["json"] }
+reqwest = { version = "0.13", optional = true, features = ["json", "query"] }
 futures = { version = "0.3", optional = true }
 
 [dev-dependencies]

@@ -20,7 +20,7 @@ pub enum EmbeddingError {
     #[error("Failed to write audio file metadata: {0}")]
     Encode(#[from] FileEncodingError),
 
-    #[error("MLYR XML format error: {0}")]
+    #[error("MLYR format error: {0}")]
     Format(#[from] FormatError),
 
     #[error("Failed to initialize a tag for this file type")]
@@ -34,9 +34,9 @@ pub enum EmbeddingError {
 }
 
 impl Mlyr {
-    /// Embeds the `Mlyr` object as XML into metadata of the specified audio file
+    /// Embeds the `Mlyr` object as QIML into metadata of the specified audio file
     pub fn embed_to_file<P: AsRef<Path>>(&self, file_path: P) -> Result<(), EmbeddingError> {
-        let xml_lyrics = self.to_xml()?;
+        let qiml_lyrics = self.to_qiml()?;
 
         let mut tagged_file = Probe::open(&file_path)?.read()?;
 
@@ -55,14 +55,13 @@ impl Mlyr {
             }
         };
 
-        tag.insert_text(ItemKey::Lyrics, xml_lyrics);
-
+        tag.insert_text(ItemKey::Lyrics, qiml_lyrics);
         tag.save_to_path(&file_path, WriteOptions::default())?;
 
         Ok(())
     }
 
-    /// Retrieves and parses an `Mlyr` object from XML stored in the metadata of the specified audio file
+    /// Retrieves and parses an `Mlyr` object from QIML stored in the metadata of the specified audio file
     pub fn from_file<P: AsRef<Path>>(file_path: P) -> Result<Self, EmbeddingError> {
         let tagged_file = Probe::open(&file_path)?.read()?;
 
@@ -71,10 +70,10 @@ impl Mlyr {
             .or_else(|| tagged_file.first_tag())
             .ok_or(EmbeddingError::NoTagsFound)?;
 
-        let xml_lyrics = tag
+        let qiml_lyrics = tag
             .get_string(ItemKey::Lyrics)
             .ok_or(EmbeddingError::MissingLyricsField)?;
 
-        Ok(Mlyr::from_xml(xml_lyrics)?)
+        Ok(Mlyr::from_qiml(qiml_lyrics)?)
     }
 }

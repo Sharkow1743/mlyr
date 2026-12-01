@@ -1,91 +1,162 @@
 use std::time::Duration;
 
-use crate::model::Segment;
-
 use super::FormatError;
 use super::timestamp::{format_short_duration, parse_timestamp};
+use crate::model::Segment;
 
-pub fn parse_inline_synced_text(input: &str) -> Result<Vec<Segment>, FormatError> {
-    let mut segments = Vec::new();
-    let mut current_offset: Option<Duration> = None;
-    let mut current_text = String::new();
-
-    let mut chars = input.char_indices();
-    while let Some((idx, ch)) = chars.next() {
-        match ch {
-            '\\' => match chars.next() {
-                Some((_, '\\')) => current_text.push('\\'),
-                Some((_, '{')) => current_text.push('{'),
-                Some((_, other)) => {
-                    return Err(FormatError::InvalidInlineText {
-                        reason: format!("unsupported escape sequence '\\{other}' at byte {idx}"),
-                    });
-                }
-                None => {
-                    return Err(FormatError::InvalidInlineText {
-                        reason: "trailing '\\' at end of inline text".to_string(),
-                    });
-                }
-            },
-            '{' => {
-                if !current_text.is_empty() || current_offset.is_some() {
-                    segments.push(Segment {
-                        offset: current_offset.unwrap_or(Duration::ZERO),
-                        text: std::mem::take(&mut current_text),
-                    });
-                }
-
-                let start = idx + 1;
-                let mut close_idx = None;
-                for (j, c) in chars.by_ref() {
-                    if c == '}' {
-                        close_idx = Some(j);
-                        break;
-                    }
-                }
-
-                let end = close_idx.ok_or_else(|| FormatError::InvalidInlineText {
-                    reason: format!("unclosed sync marker '{{' at byte {idx}"),
-                })?;
-
-                let ts = parse_timestamp(&input[start..end])?;
-                current_offset = Some(ts);
+/// Parses inline text with `~` sync markers and relative durations in `@ footer`
+pub fn parse_qiml_inline_text(
+    text: &str,
+    footer: Option<&str>,
+) -> Result<Vec<Segment>, FormatError> {
+    let timestamps = match footer {
+        Some(f) if !f.trim().is_empty() => {
+            let mut list = Vec::new();
+            for part in f.split_whitespace() {
+                list.push(parse_timestamp(part)?);
             }
-            other => current_text.push(other),
+            list
+        }
+        _ => Vec::new(),
+    };
+
+    if text.is_empty() {
+        if timestamps.is_empty() {
+            return Ok(vec![Segment {
+                offset: Duration::ZERO,
+                text: String::new(),
+            }]);
+        } else if timestamps.len() == 1 {
+            return Ok(vec![Segment {
+                offset: timestamps[0],
+                text: String::new(),
+            }]);
         }
     }
 
-    if !current_text.is_empty() || current_offset.is_some() {
-        segments.push(Segment {
-            offset: current_offset.unwrap_or(Duration::ZERO),
-            text: current_text,
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut chars = text.chars().peekable();
+
+    let starts_with_tilde = if let Some(&'~') = chars.peek() {
+        chars.next();
+        true
+    } else {
+        false
+    };
+
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                if let Some(next_c) = chars.next() {
+                    match next_c {
+                        '\\' => current.push('\\'),
+                        '~' => current.push('~'),
+                        other => {
+                            current.push('\\');
+                            current.push(other);
+                        }
+                    }
+                } else {
+                    current.push('\\');
+                }
+            }
+            '~' => {
+                tokens.push(std::mem::take(&mut current));
+            }
+            other => current.push(other),
+        }
+    }
+    tokens.push(current);
+
+    let expected_timestamps = if starts_with_tilde {
+        tokens.len()
+    } else {
+        tokens.len().saturating_sub(1)
+    };
+
+    if timestamps.len() != expected_timestamps {
+        return Err(FormatError::InvalidInlineText {
+            reason: format!(
+                "Mismatched sync counts: text has {} sync marker(s) but footer has {} timestamp(s)",
+                expected_timestamps,
+                timestamps.len()
+            ),
         });
+    }
+
+    let mut segments = Vec::with_capacity(tokens.len());
+    if starts_with_tilde {
+        for (token, ts) in tokens.into_iter().zip(timestamps) {
+            segments.push(Segment {
+                offset: ts,
+                text: token,
+            });
+        }
+    } else {
+        let mut iter = tokens.into_iter();
+        if let Some(first_text) = iter.next() {
+            segments.push(Segment {
+                offset: Duration::ZERO,
+                text: first_text,
+            });
+            for (token, ts) in iter.zip(timestamps) {
+                segments.push(Segment {
+                    offset: ts,
+                    text: token,
+                });
+            }
+        }
     }
 
     Ok(segments)
 }
 
-pub fn format_inline_synced_text(segments: &[Segment]) -> String {
-    let mut out = String::new();
-    for (i, seg) in segments.iter().enumerate() {
-        let omit_marker =
-            i == 0 && seg.offset.is_zero() && (!seg.text.is_empty() || segments.len() == 1);
-        if !omit_marker {
-            out.push('{');
-            out.push_str(&format_short_duration(seg.offset));
-            out.push('}');
-        }
-        push_escaped(&mut out, &seg.text);
+/// Formats segments into QIML inline text (with `~` markers) and optional footer timestamps
+pub fn format_qiml_inline_text(segments: &[Segment]) -> (String, Option<String>) {
+    if segments.is_empty() {
+        return (String::new(), None);
     }
-    out
+
+    if segments.len() == 1 && segments[0].offset.is_zero() {
+        return (escape_inline_text(&segments[0].text), None);
+    }
+
+    let mut text_out = String::new();
+    let mut footer_parts = Vec::new();
+
+    if segments[0].offset.is_zero() {
+        text_out.push_str(&escape_inline_text(&segments[0].text));
+        for seg in &segments[1..] {
+            text_out.push('~');
+            text_out.push_str(&escape_inline_text(&seg.text));
+            footer_parts.push(format_short_duration(seg.offset));
+        }
+    } else {
+        for seg in segments {
+            text_out.push('~');
+            text_out.push_str(&escape_inline_text(&seg.text));
+            footer_parts.push(format_short_duration(seg.offset));
+        }
+    }
+
+    let footer = if footer_parts.is_empty() {
+        None
+    } else {
+        Some(footer_parts.join(" "))
+    };
+
+    (text_out, footer)
 }
 
-fn push_escaped(out: &mut String, text: &str) {
-    for ch in text.chars() {
-        match ch {
+fn escape_inline_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
             '\\' => out.push_str("\\\\"),
-            '{' => out.push_str("\\{"),
-            c => out.push(c),
+            '~' => out.push_str("\\~"),
+            _ => out.push(c),
         }
     }
+    out
 }

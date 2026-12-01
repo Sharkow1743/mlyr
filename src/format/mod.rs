@@ -1,12 +1,13 @@
 pub mod inline_text;
+#[cfg(feature = "convert")]
 pub(crate) mod normalize;
+#[cfg(feature = "qiml")]
+pub mod qiml;
 pub mod timestamp;
-#[cfg(feature = "xml")]
-pub mod xml;
 
+#[cfg(feature = "qiml")]
+pub use qiml::MlyrQiml;
 pub use timestamp::SignedTimestamp;
-#[cfg(feature = "xml")]
-pub use xml::MlyrXml;
 
 use crate::validation::ValidationError;
 
@@ -21,15 +22,16 @@ pub enum FormatError {
     #[error("Invalid inline synced text: {reason}")]
     InvalidInlineText { reason: String },
 
-    #[error("Failed to parse MLYR XML: {source}")]
-    XmlDeserialize {
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
+    #[error("Failed to parse MLYR QIML: {0}")]
+    QimlDeserialize(String),
 
-    #[error("Failed to serialize MLYR XML: {source}")]
-    XmlSerialize {
-        #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
-    },
+    #[error("Failed to serialize MLYR QIML: {0}")]
+    QimlSerialize(String),
+}
+
+#[cfg(feature = "qiml")]
+impl From<::qiml::Error> for FormatError {
+    fn from(err: ::qiml::Error) -> Self {
+        FormatError::QimlDeserialize(err.to_string())
+    }
 }
