@@ -405,18 +405,25 @@ fn collect_inline_nodes(
                 }
 
                 if matches!(role, "x-bg" | "lyric:background") {
-                    let bg_begin = el
-                        .attr("begin")
-                        .map(parse_ttml_time)
-                        .transpose()?
-                        .flatten()
-                        .or(parent_begin);
-                    let bg_end = resolve_end_or_dur(el, bg_begin)?;
+                    let bg_begin = el.attr("begin").map(parse_ttml_time).transpose()?.flatten();
+                    let bg_end_attr = el.attr("end").map(parse_ttml_time).transpose()?.flatten();
+                    let bg_dur_attr = el.attr("dur").map(parse_ttml_time).transpose()?.flatten();
+
                     let mut bg_segs = Vec::new();
                     let mut nested_bgs = Vec::new();
-                    collect_inline_nodes(&el.children, bg_begin, &mut bg_segs, &mut nested_bgs)?;
+                    collect_inline_nodes(
+                        &el.children,
+                        bg_begin.or(parent_begin),
+                        &mut bg_segs,
+                        &mut nested_bgs,
+                    )?;
                     bg_segs.retain(|(b, e, t)| b.is_some() || e.is_some() || !t.is_empty());
                     if !bg_segs.is_empty() {
+                        let first_span_begin = bg_segs.iter().find_map(|(b, _, _)| *b);
+                        let resolved_begin = bg_begin.or(first_span_begin).or(parent_begin);
+                        let bg_end = bg_end_attr.or_else(|| {
+                            bg_dur_attr.and_then(|d| resolved_begin.map(|b| b.saturating_add(d)))
+                        });
                         bg_items.push(ParsedBg {
                             begin: bg_begin,
                             end: bg_end,
