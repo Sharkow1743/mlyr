@@ -90,8 +90,7 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
                         "voice" => {
                             reject_unknown_params(&child, &["id", "role", "kind"])?;
 
-                            let id = child
-                                .get("id")
+                            let id = get_opt_str(&child, "id")?
                                 .ok_or_else(|| {
                                     FormatError::QimlDeserialize(
                                         "Voice declaration missing 'id' parameter".to_string(),
@@ -99,7 +98,7 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
                                 })?
                                 .to_string();
 
-                            let role = match child.get_value("role") {
+                            let role = match child.get("role") {
                                 Some(ParamValue::Enum(r)) => match r.as_str() {
                                     "primary" => Some(VoiceRole::Primary),
                                     "secondary" => Some(VoiceRole::Secondary),
@@ -119,7 +118,7 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
                                 None => None,
                             };
 
-                            let kind = match child.get_value("kind") {
+                            let kind = match child.get("kind") {
                                 Some(ParamValue::Enum(k)) => match k.as_str() {
                                     "person" => Some(AgentKind::Person),
                                     "character" => Some(AgentKind::Character),
@@ -186,15 +185,14 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
                         }
                         "source" => {
                             reject_unknown_params(&child, &["kind", "name"])?;
-                            let kind = child
-                                .get("kind")
+                            let kind = get_opt_str(&child, "kind")?
                                 .ok_or_else(|| {
                                     FormatError::QimlDeserialize(
                                         "Source missing 'kind' parameter".to_string(),
                                     )
                                 })?
                                 .to_string();
-                            let name = child.get("name").map(str::to_string);
+                            let name = get_opt_str(&child, "name")?.map(str::to_string);
                             let content = match &child.body {
                                 NodeBody::Value { text, footer } => {
                                     if footer.is_some() {
@@ -232,7 +230,7 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
             }
             "lyrics" => {
                 reject_unknown_params(&node, &["offset"])?;
-                if let Some(offset_str) = node.get("offset") {
+                if let Some(offset_str) = get_opt_str(&node, "offset")? {
                     lyrics_offset = Some(SignedTimestamp::parse(offset_str)?);
                 }
 
@@ -259,19 +257,19 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
 
                     reject_unknown_params(&l_node, &["offset", "duration", "voice"])?;
 
-                    let offset = match l_node.get("offset") {
+                    let offset = match get_opt_str(&l_node, "offset")? {
                         Some(s) => parse_timestamp(s)?,
                         None => Duration::ZERO,
                     };
 
-                    let dur_str = l_node.get("duration").ok_or_else(|| {
+                    let dur_str = get_opt_str(&l_node, "duration")?.ok_or_else(|| {
                         FormatError::QimlDeserialize(format!(
                             "Line at {offset:?} missing 'duration' parameter"
                         ))
                     })?;
                     let duration = parse_timestamp(dur_str)?;
 
-                    let voices = match l_node.get("voice") {
+                    let voices = match get_opt_str(&l_node, "voice")? {
                         Some(v) => {
                             let list: Vec<String> =
                                 v.split_whitespace().map(str::to_string).collect();
@@ -321,6 +319,17 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
     };
 
     normalize_raw_mlyr(raw)
+}
+
+fn get_opt_str<'a>(node: &'a Node, key: &str) -> Result<Option<&'a str>, FormatError> {
+    match node.get(key) {
+        Some(ParamValue::String(s)) => Ok(Some(s.as_str())),
+        Some(ParamValue::Enum(e)) => Err(FormatError::QimlDeserialize(format!(
+            "Parameter '{key}' on '{}' must be a quoted string, found unquoted enum '{e}'",
+            node.name
+        ))),
+        None => Ok(None),
+    }
 }
 
 fn reject_unknown_params(node: &Node, allowed: &[&str]) -> Result<(), FormatError> {

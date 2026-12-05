@@ -60,7 +60,7 @@ metadata [
 	voice id="v1" kind=character | Character Name
 	voice id="v2" kind=character role=secondary | Second Character
 	voice id="narrator" kind=character role=tertiary | Narrator
-	source kind=provider name="unison" | https://example.com
+	source kind="provider" name="unison" | https://example.com
 ]
 lyrics [
 	line offset="1" duration="1" voice="v1 v2" | Group line
@@ -88,7 +88,7 @@ lyrics [
 
     let serialized = mlyr.to_qiml_formatted().unwrap();
     assert!(!serialized.contains("voices ["));
-    assert!(serialized.contains("kind=provider"));
+    assert!(serialized.contains("kind=\"provider\""));
     let reparsed = Mlyr::from_qiml(&serialized).unwrap();
     assert_eq!(mlyr, reparsed);
 }
@@ -115,8 +115,18 @@ fn test_qiml_strict_rejections() {
     assert!(Mlyr::from_qiml(singer_param).is_err());
 
     // `source type="..."` disallowed (only `kind`)
-    let source_type = "metadata [\n\tsource type=by name=\"Me\"\n]";
+    let source_type = "metadata [\n\tsource type=\"by\" name=\"Me\"\n]";
     assert!(Mlyr::from_qiml(source_type).is_err());
+
+    // Dynamic values must be quoted
+    let unquoted_voice_id = "metadata [\n\tvoice id=v1 role=primary | A\n]\nlyrics [\n\tline duration=\"1\" voice=\"v1\" | Hi\n]";
+    assert!(Mlyr::from_qiml(unquoted_voice_id).is_err());
+
+    let unquoted_source_kind = "metadata [\n\tsource kind=provider name=\"Unison\"\n]";
+    assert!(Mlyr::from_qiml(unquoted_source_kind).is_err());
+
+    let unquoted_line_voice = "metadata [\n\tvoice id=\"v1\" role=primary | A\n]\nlyrics [\n\tline duration=\"1\" voice=v1 | Hi\n]";
+    assert!(Mlyr::from_qiml(unquoted_line_voice).is_err());
 
     // Empty lines disallowed
     let empty_line = "lyrics [\n\tline duration=\"1\" |\n]";

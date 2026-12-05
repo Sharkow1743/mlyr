@@ -54,7 +54,7 @@ fetch-unison = ["fetch"]
 [dependencies]
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
-qiml = { version = "0.2", optional = true }
+qiml = { version = "0.3", optional = true }
 thiserror = "2.0"
 lofty = { version = "0.25", optional = true }
 serde_yaml_ng = { version = "0.10", optional = true }

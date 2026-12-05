@@ -59,12 +59,7 @@ pub(crate) fn serialize_qiml(mlyr: &Mlyr, compact: bool) -> Result<String, Forma
         }
 
         for src in &meta.sources {
-            let mut node = Node::leaf("source");
-            if is_qiml_ident(&src.kind) {
-                node = node.with_enum("kind", &src.kind);
-            } else {
-                node = node.with_key_value("kind", &src.kind);
-            }
+            let mut node = Node::leaf("source").with_key_value("kind", &src.kind);
             if let Some(ref name) = src.name {
                 node = node.with_key_value("name", name);
             }
@@ -129,13 +124,4 @@ fn agent_kind_str(kind: AgentKind) -> &'static str {
         AgentKind::Character => "character",
         AgentKind::Group => "group",
     }
-}
-
-fn is_qiml_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
