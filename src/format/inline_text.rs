@@ -20,18 +20,10 @@ pub fn parse_qiml_inline_text(
         _ => Vec::new(),
     };
 
-    if text.is_empty() {
-        if timestamps.is_empty() {
-            return Ok(vec![Segment {
-                offset: Duration::ZERO,
-                text: String::new(),
-            }]);
-        } else if timestamps.len() == 1 {
-            return Ok(vec![Segment {
-                offset: timestamps[0],
-                text: String::new(),
-            }]);
-        }
+    if text.trim().is_empty() {
+        return Err(FormatError::InvalidInlineText {
+            reason: "lyric line text cannot be empty".to_string(),
+        });
     }
 
     let mut tokens: Vec<String> = Vec::new();
@@ -107,6 +99,12 @@ pub fn parse_qiml_inline_text(
                 });
             }
         }
+    }
+
+    if segments.is_empty() || segments.iter().all(|s| s.text.trim().is_empty()) {
+        return Err(FormatError::InvalidInlineText {
+            reason: "lyric line text cannot be empty".to_string(),
+        });
     }
 
     Ok(segments)

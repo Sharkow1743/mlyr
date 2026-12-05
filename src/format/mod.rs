@@ -27,6 +27,9 @@ pub enum FormatError {
 
     #[error("Failed to serialize MLYR QIML: {0}")]
     QimlSerialize(String),
+
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 #[cfg(feature = "qiml")]

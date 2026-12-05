@@ -59,7 +59,11 @@ fn print_candidate(hit: &ScoredCandidate) {
         let dur = format_short_duration(line.duration);
         let (text, footer) = format_qiml_inline_text(&line.segments);
         let footer_str = footer.map(|f| format!(" @ {f}")).unwrap_or_default();
-        println!("  [{ts} +{dur}] ({tag} {}) {text}{footer_str}", line.voice);
+        let voices_str: Vec<&str> = line.voices.iter().map(|v| v.as_str()).collect();
+        println!(
+            "  [{ts} +{dur}] ({tag} {}) {text}{footer_str}",
+            voices_str.join(" ")
+        );
     }
 }
 
@@ -87,7 +91,9 @@ async fn live_lrclib() {
 async fn live_unison() {
     let provider = UnisonProvider::new();
     let ctx = live_context();
-    let query = sample_query().with_extension(Key::new("youtube_id"), "dQw4w9WgXcQ".to_string());
+    let query = TrackQuery::new("Explorer", "Justice, Connan Mockasin")
+        .album("Hyperdrama")
+        .with_extension(Key::new("youtube_id"), "Ugr4KKK_SqY".to_string());
     let exts = ScorerExtensions::new();
 
     let hits = run_provider(&provider, &query, &ctx, None, None, &exts, 1.0)

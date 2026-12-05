@@ -9,7 +9,7 @@ pub struct LineBuilder {
     kind: LineKind,
     offset: Duration,
     duration: Duration,
-    voice: VoiceId,
+    voices: Vec<VoiceId>,
     segments: Vec<Segment>,
 }
 
@@ -19,7 +19,7 @@ impl LineBuilder {
             kind: LineKind::Main,
             offset: offset.into_offset().unwrap_or(Duration::ZERO),
             duration: duration.into_offset().unwrap_or(Duration::ZERO),
-            voice: VoiceId::default_id(),
+            voices: Vec::new(),
             segments: Vec::new(),
         }
     }
@@ -33,7 +33,7 @@ impl LineBuilder {
             kind: LineKind::Background,
             offset: offset.into_offset().unwrap_or(Duration::ZERO),
             duration: duration.into_offset().unwrap_or(Duration::ZERO),
-            voice: VoiceId::default_id(),
+            voices: Vec::new(),
             segments: Vec::new(),
         }
     }
@@ -44,7 +44,17 @@ impl LineBuilder {
     }
 
     pub fn voice(mut self, voice: VoiceId) -> Self {
-        self.voice = voice;
+        self.voices = vec![voice];
+        self
+    }
+
+    pub fn add_voice(mut self, voice: VoiceId) -> Self {
+        self.voices.push(voice);
+        self
+    }
+
+    pub fn voices(mut self, voices: impl IntoIterator<Item = VoiceId>) -> Self {
+        self.voices = voices.into_iter().collect();
         self
     }
 
@@ -62,11 +72,16 @@ impl LineBuilder {
     }
 
     pub fn build(self) -> Result<Line, ValidationError> {
+        let voices = if self.voices.is_empty() {
+            vec![VoiceId::default_id()]
+        } else {
+            self.voices
+        };
         let line = Line {
             kind: self.kind,
             offset: self.offset,
             duration: self.duration,
-            voice: self.voice,
+            voices,
             segments: self.segments,
         };
         line.validate_local()?;

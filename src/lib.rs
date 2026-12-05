@@ -47,6 +47,7 @@ pub use fetch::{KEY_LRCLIB_ID_STR, KEY_LRCLIB_ID_U64, LrclibProvider};
 pub use format::MlyrQiml;
 pub use format::{FormatError, SignedTimestamp};
 pub use model::{
-    Line, LineKind, Lyrics, Metadata, Mlyr, Segment, Source, SyncKind, Voice, VoiceId, VoiceRole,
+    AgentKind, Line, LineKind, Lyrics, Metadata, Mlyr, Segment, Singer, Source, SyncKind, Voice,
+    VoiceId, VoiceRole,
 };
 pub use validation::ValidationError;

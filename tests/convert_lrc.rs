@@ -43,3 +43,17 @@ fn test_lrc_parenthesized_bg_promotion() {
     assert_eq!(mlyr.lines()[0].kind, LineKind::Main);
     assert_eq!(mlyr.lines()[1].kind, LineKind::Background);
 }
+
+#[test]
+fn test_lrc_empty_line_closes_previous_and_is_skipped() {
+    let input = "\
+[00:10.00]First line
+[00:12.50]
+[00:20.00]Second line
+[00:22.00]<00:22.50>
+";
+    let mlyr = Lrc::to_mlyr(Lrc(input.to_string())).unwrap();
+    assert_eq!(mlyr.lines().len(), 2);
+    assert_eq!(mlyr.lines()[0].duration, Duration::from_millis(2500));
+    assert_eq!(mlyr.lines()[1].duration, Duration::from_secs(2));
+}

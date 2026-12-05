@@ -40,8 +40,12 @@ pub(super) fn serialize_lrc(mlyr: &Mlyr) -> Result<String, ConversionError> {
 
         let mut body = String::new();
         if emit_voices {
-            body.push_str(line.voice.as_str());
-            body.push(':');
+            if line.voices.len() > 1 {
+                body.push_str("v1000:");
+            } else if let Some(v) = line.voices.first() {
+                body.push_str(v.as_str());
+                body.push(':');
+            }
         }
 
         let has_word_sync =

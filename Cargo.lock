@@ -858,9 +858,9 @@ dependencies = [
 
 [[package]]
 name = "qiml"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a6f7c0fd344797a5241c85331192e46c8c67fef299388e8cf9cee5aaa65cbab"
+checksum = "80fb6bc245f23bbd2db343f869a9fc6e4c87c3065cae0ee577ee6abec5792bbe"
 dependencies = [
  "serde",
  "thiserror",

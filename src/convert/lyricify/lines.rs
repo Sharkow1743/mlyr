@@ -35,6 +35,9 @@ impl LyricsConverter for LyricifyLines {
                         if let (Ok(start_ms), Ok(end_ms)) =
                             (start_s.trim().parse::<u64>(), end_s.trim().parse::<u64>())
                         {
+                            if text.trim().is_empty() {
+                                continue;
+                            }
                             let offset = Duration::from_millis(start_ms);
                             let end = Duration::from_millis(end_ms);
                             let duration = end.saturating_sub(offset).max(MIN_LINE_DURATION);
@@ -53,7 +56,7 @@ impl LyricsConverter for LyricifyLines {
                                 kind,
                                 offset,
                                 duration,
-                                voice: None,
+                                voices: Vec::new(),
                                 segments: vec![Segment {
                                     offset: Duration::ZERO,
                                     text: text.to_string(),

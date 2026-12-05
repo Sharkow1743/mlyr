@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::format::normalize::{RawLine, RawMetadata, RawMlyr, RawVoiceDecl, normalize_raw_mlyr};
-use crate::model::{LineKind, Mlyr, Segment, VoiceRole};
+use crate::model::{AgentKind, LineKind, Mlyr, Segment, VoiceRole};
 use crate::{ConversionError, LyricsConverter, define_lyrics_type};
 
 use super::common::{MIN_LINE_DURATION, append_lyricify_metadata, try_parse_lyricify_metadata};
@@ -18,6 +18,8 @@ impl LyricsConverter for LyricifySyllable {
         let mut metadata = RawMetadata::default();
         let mut raw_lines = Vec::new();
         let mut used_duet = false;
+        let mut used_v1 = false;
+        let mut used_v2 = false;
 
         for raw_line in content.lines() {
             let line = raw_line.trim();
@@ -55,22 +57,26 @@ impl LyricsConverter for LyricifySyllable {
                 });
             }
 
-            let (kind, voice) = match prop {
+            let parsed_syllables = parse_lys_syllables(body);
+            if parsed_syllables.is_empty()
+                || parsed_syllables.iter().all(|(_, _, t)| t.trim().is_empty())
+            {
+                continue;
+            }
+
+            let (kind, voices) = match prop {
                 6..=8 => {
                     used_duet = true;
-                    (LineKind::Background, Some("v2".to_string()))
+                    used_v2 = true;
+                    (LineKind::Background, vec!["v2".to_string()])
                 }
                 3..=5 => {
                     used_duet = true;
-                    (LineKind::Main, Some("v1".to_string()))
+                    used_v1 = true;
+                    (LineKind::Main, vec!["v1".to_string()])
                 }
-                _ => (LineKind::Main, None),
+                _ => (LineKind::Main, Vec::new()),
             };
-
-            let parsed_syllables = parse_lys_syllables(body);
-            if parsed_syllables.is_empty() {
-                continue;
-            }
 
             let line_start = parsed_syllables[0].0;
             let mut line_end = line_start + MIN_LINE_DURATION;
@@ -91,24 +97,42 @@ impl LyricsConverter for LyricifySyllable {
                 kind,
                 offset: line_start,
                 duration,
-                voice,
+                voices,
                 segments,
             });
         }
 
         if used_duet {
-            metadata.voices = vec![
-                RawVoiceDecl {
+            if used_v1 && used_v2 {
+                metadata.voices = vec![
+                    RawVoiceDecl {
+                        id: "v1".to_string(),
+                        role: Some(VoiceRole::Primary),
+                        kind: Some(AgentKind::Person),
+                        singer: None,
+                    },
+                    RawVoiceDecl {
+                        id: "v2".to_string(),
+                        role: Some(VoiceRole::Secondary),
+                        kind: Some(AgentKind::Person),
+                        singer: None,
+                    },
+                ];
+            } else if used_v1 {
+                metadata.voices = vec![RawVoiceDecl {
                     id: "v1".to_string(),
-                    role: VoiceRole::Primary,
+                    role: Some(VoiceRole::Primary),
+                    kind: Some(AgentKind::Person),
                     singer: None,
-                },
-                RawVoiceDecl {
+                }];
+            } else if used_v2 {
+                metadata.voices = vec![RawVoiceDecl {
                     id: "v2".to_string(),
-                    role: VoiceRole::Secondary,
+                    role: Some(VoiceRole::Primary),
+                    kind: Some(AgentKind::Person),
                     singer: None,
-                },
-            ];
+                }];
+            }
         }
 
         let raw_mlyr = RawMlyr {
@@ -134,8 +158,14 @@ impl LyricsConverter for LyricifySyllable {
         for line in &mlyr.lyrics.lines {
             let prop: u8 = if line.is_bg() {
                 7
+            } else if line.voices.len() > 1 {
+                0
             } else {
-                match voice_roles.get(line.voice.as_str()) {
+                match line
+                    .voices
+                    .first()
+                    .and_then(|vid| voice_roles.get(vid.as_str()))
+                {
                     Some(VoiceRole::Secondary) => 5,
                     Some(VoiceRole::Primary) if !voice_roles.is_empty() => 4,
                     _ => 0,

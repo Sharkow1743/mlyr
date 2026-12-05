@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::ConversionError;
-use crate::model::{Line, Mlyr, VoiceRole};
+use crate::model::{AgentKind, Line, Mlyr, VoiceId};
 
 use super::time::format_ttml_time;
 use super::xml_dom::{escape_xml_attr, escape_xml_text};
@@ -54,24 +54,32 @@ fn write_head(out: &mut String, mlyr: &Mlyr, nl: &str, t1: &str, t2: &str, t3: &
     out.push_str(&format!("{t1}<head>{nl}{t2}<metadata>{nl}"));
 
     for voice in &mlyr.metadata.voices {
-        let role_str = match voice.role {
-            VoiceRole::Group => "group",
-            VoiceRole::Primary | VoiceRole::Secondary | VoiceRole::Tertiary => "person",
+        let agent_type = if voice.singers.iter().any(|s| s.kind == AgentKind::Character)
+            || (voice.singers.is_empty() && voice.kind == AgentKind::Character)
+        {
+            "character"
+        } else if voice.singers.iter().any(|s| s.kind == AgentKind::Group)
+            || (voice.singers.is_empty() && voice.kind == AgentKind::Group)
+        {
+            "group"
+        } else {
+            "person"
         };
+
         if voice.singers.is_empty() {
             out.push_str(&format!(
-                "{t3}<ttm:agent type=\"{role_str}\" xml:id=\"{}\"/>{nl}",
+                "{t3}<ttm:agent type=\"{agent_type}\" xml:id=\"{}\"/>{nl}",
                 escape_xml_attr(voice.id.as_str())
             ));
         } else {
             out.push_str(&format!(
-                "{t3}<ttm:agent type=\"{role_str}\" xml:id=\"{}\">",
+                "{t3}<ttm:agent type=\"{agent_type}\" xml:id=\"{}\">",
                 escape_xml_attr(voice.id.as_str())
             ));
             for singer in &voice.singers {
                 out.push_str(&format!(
                     "<ttm:name type=\"full\">{}</ttm:name>",
-                    escape_xml_text(singer)
+                    escape_xml_text(&singer.name)
                 ));
             }
             out.push_str(&format!("</ttm:agent>{nl}"));
@@ -117,6 +125,14 @@ fn write_head(out: &mut String, mlyr: &Mlyr, nl: &str, t1: &str, t2: &str, t3: &
     }
 
     out.push_str(&format!("{t2}</metadata>{nl}{t1}</head>{nl}"));
+}
+
+fn format_agents_attr(voices: &[VoiceId]) -> String {
+    voices
+        .iter()
+        .map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn write_body_div(
@@ -215,17 +231,27 @@ fn write_body_div(
                 if emit_agents {
                     out.push_str(&format!(
                         " ttm:agent=\"{}\"",
-                        escape_xml_attr(line.voice.as_str())
+                        escape_xml_attr(&format_agents_attr(&line.voices))
                     ));
                 }
                 out.push_str(&format!(" itunes:key=\"L{key}\">"));
 
                 for bg in bgs.iter().filter(|b| b.offset < line.offset) {
-                    write_bg_span(out, bg, is_word_synced);
+                    write_bg_span(
+                        out,
+                        bg,
+                        is_word_synced,
+                        emit_agents && bg.voices != line.voices,
+                    );
                 }
                 write_line_content(out, line, is_word_synced);
                 for bg in bgs.iter().filter(|b| b.offset >= line.offset) {
-                    write_bg_span(out, bg, is_word_synced);
+                    write_bg_span(
+                        out,
+                        bg,
+                        is_word_synced,
+                        emit_agents && bg.voices != line.voices,
+                    );
                 }
 
                 out.push_str(&format!("</p>{nl}"));
@@ -239,11 +265,11 @@ fn write_body_div(
                 if emit_agents {
                     out.push_str(&format!(
                         " ttm:agent=\"{}\"",
-                        escape_xml_attr(bg.voice.as_str())
+                        escape_xml_attr(&format_agents_attr(&bg.voices))
                     ));
                 }
                 out.push_str(&format!(" itunes:key=\"L{key}\">"));
-                write_bg_span(out, bg, is_word_synced);
+                write_bg_span(out, bg, is_word_synced, false);
                 out.push_str(&format!("</p>{nl}"));
             }
         }
@@ -274,12 +300,19 @@ fn write_line_content(out: &mut String, line: &Line, is_word_synced: bool) {
     }
 }
 
-fn write_bg_span(out: &mut String, bg: &Line, is_word_synced: bool) {
+fn write_bg_span(out: &mut String, bg: &Line, is_word_synced: bool, emit_agent: bool) {
     out.push_str(&format!(
-        "<span ttm:role=\"x-bg\" begin=\"{}\" end=\"{}\">",
+        "<span ttm:role=\"x-bg\" begin=\"{}\" end=\"{}\"",
         format_ttml_time(bg.offset),
         format_ttml_time(bg.end())
     ));
+    if emit_agent {
+        out.push_str(&format!(
+            " ttm:agent=\"{}\"",
+            escape_xml_attr(&format_agents_attr(&bg.voices))
+        ));
+    }
+    out.push('>');
     write_line_content(out, bg, is_word_synced);
     out.push_str("</span>");
 }

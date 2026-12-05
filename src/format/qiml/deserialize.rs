@@ -1,11 +1,12 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::format::FormatError;
 use crate::format::inline_text::parse_qiml_inline_text;
 use crate::format::normalize::{RawLine, RawMetadata, RawMlyr, RawVoiceDecl, normalize_raw_mlyr};
 use crate::format::timestamp::{SignedTimestamp, parse_timestamp};
-use crate::model::{LineKind, Mlyr, Source, VoiceRole};
-use qiml::model::{Document, NodeBody};
+use crate::model::{AgentKind, LineKind, Mlyr, Source, VoiceRole};
+use qiml::model::{Document, Node, NodeBody, ParamValue};
 
 pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
     let doc: Document = qiml::from_str(input)?;
@@ -25,167 +26,288 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
     for node in doc.nodes {
         match node.name.as_str() {
             "metadata" => {
-                if let Some(t) = node.get("title") {
-                    metadata.title = Some(t.to_string());
-                }
-                if let Some(a) = node.get("artist") {
-                    metadata.artist = Some(a.to_string());
-                }
-                if let Some(al) = node.get("album") {
-                    metadata.album = Some(al.to_string());
-                }
-                if let Some(l) = node.get("length") {
-                    metadata.length = Some(parse_timestamp(l)?);
-                }
+                reject_unknown_params(&node, &[])?;
 
-                if let NodeBody::Container(children) = node.body {
-                    for child in children {
-                        match child.name.as_str() {
-                            "title" => {
-                                metadata.title = child
-                                    .body
-                                    .value_text()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(str::to_string);
+                let children = match node.body {
+                    NodeBody::Container(children) => children,
+                    NodeBody::Empty => Vec::new(),
+                    NodeBody::Value { .. } => {
+                        return Err(FormatError::QimlDeserialize(
+                            "'metadata' cannot have a value body".to_string(),
+                        ));
+                    }
+                };
+
+                let mut seen_title = false;
+                let mut seen_artist = false;
+                let mut seen_album = false;
+                let mut seen_length = false;
+                let mut seen_voice_ids: HashSet<String> = HashSet::new();
+
+                for child in children {
+                    match child.name.as_str() {
+                        "title" => {
+                            reject_unknown_params(&child, &[])?;
+                            if seen_title {
+                                return Err(FormatError::QimlDeserialize(
+                                    "Duplicate 'title' in metadata".to_string(),
+                                ));
                             }
-                            "artist" => {
-                                metadata.artist = child
-                                    .body
-                                    .value_text()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(str::to_string);
+                            seen_title = true;
+                            metadata.title = Some(read_required_leaf_value(&child, "title")?);
+                        }
+                        "artist" => {
+                            reject_unknown_params(&child, &[])?;
+                            if seen_artist {
+                                return Err(FormatError::QimlDeserialize(
+                                    "Duplicate 'artist' in metadata".to_string(),
+                                ));
                             }
-                            "album" => {
-                                metadata.album = child
-                                    .body
-                                    .value_text()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .map(str::to_string);
+                            seen_artist = true;
+                            metadata.artist = Some(read_required_leaf_value(&child, "artist")?);
+                        }
+                        "album" => {
+                            reject_unknown_params(&child, &[])?;
+                            if seen_album {
+                                return Err(FormatError::QimlDeserialize(
+                                    "Duplicate 'album' in metadata".to_string(),
+                                ));
                             }
-                            "length" => {
-                                if let Some(txt) = child.body.value_text() {
-                                    metadata.length = Some(parse_timestamp(txt)?);
+                            seen_album = true;
+                            metadata.album = Some(read_required_leaf_value(&child, "album")?);
+                        }
+                        "length" => {
+                            reject_unknown_params(&child, &[])?;
+                            if seen_length {
+                                return Err(FormatError::QimlDeserialize(
+                                    "Duplicate 'length' in metadata".to_string(),
+                                ));
+                            }
+                            seen_length = true;
+                            let txt = read_required_leaf_value(&child, "length")?;
+                            metadata.length = Some(parse_timestamp(&txt)?);
+                        }
+                        "voice" => {
+                            reject_unknown_params(&child, &["id", "role", "kind"])?;
+
+                            let id = child
+                                .get("id")
+                                .ok_or_else(|| {
+                                    FormatError::QimlDeserialize(
+                                        "Voice declaration missing 'id' parameter".to_string(),
+                                    )
+                                })?
+                                .to_string();
+
+                            let role = match child.get_value("role") {
+                                Some(ParamValue::Enum(r)) => match r.as_str() {
+                                    "primary" => Some(VoiceRole::Primary),
+                                    "secondary" => Some(VoiceRole::Secondary),
+                                    "tertiary" => Some(VoiceRole::Tertiary),
+                                    other => {
+                                        return Err(FormatError::QimlDeserialize(format!(
+                                            "Unknown voice role '{other}'"
+                                        )));
+                                    }
+                                },
+                                Some(ParamValue::String(_)) => {
+                                    return Err(FormatError::QimlDeserialize(
+                                        "Voice 'role' must be an unquoted enum (primary, secondary, or tertiary)"
+                                            .to_string(),
+                                    ));
                                 }
+                                None => None,
+                            };
+
+                            let kind = match child.get_value("kind") {
+                                Some(ParamValue::Enum(k)) => match k.as_str() {
+                                    "person" => Some(AgentKind::Person),
+                                    "character" => Some(AgentKind::Character),
+                                    "group" => Some(AgentKind::Group),
+                                    other => {
+                                        return Err(FormatError::QimlDeserialize(format!(
+                                            "Unknown agent kind '{other}'"
+                                        )));
+                                    }
+                                },
+                                Some(ParamValue::String(_)) => {
+                                    return Err(FormatError::QimlDeserialize(
+                                        "Voice 'kind' must be an unquoted enum (person, character, or group)"
+                                            .to_string(),
+                                    ));
+                                }
+                                None => None,
+                            };
+
+                            let lower_id = id.trim().to_ascii_lowercase();
+                            let is_initial = seen_voice_ids.insert(lower_id);
+                            if is_initial && role.is_none() {
+                                return Err(FormatError::QimlDeserialize(format!(
+                                    "Voice '{id}' missing 'role' parameter on initial declaration"
+                                )));
                             }
-                            "voices" => {
-                                if let NodeBody::Container(v_decls) = child.body {
-                                    for v_node in v_decls {
-                                        let role = match v_node.name.as_str() {
-                                            "primary" => VoiceRole::Primary,
-                                            "secondary" => VoiceRole::Secondary,
-                                            "tertiary" => VoiceRole::Tertiary,
-                                            "group" => VoiceRole::Group,
-                                            other => {
-                                                return Err(FormatError::QimlDeserialize(format!(
-                                                    "Unknown voice role '{other}'"
-                                                )));
-                                            }
-                                        };
-                                        let id = v_node
-                                            .get("id")
-                                            .ok_or_else(|| {
-                                                FormatError::QimlDeserialize(
-                                                    "Voice declaration missing 'id' parameter"
-                                                        .to_string(),
-                                                )
-                                            })?
-                                            .to_string();
 
-                                        let singer = match &v_node.body {
-                                            NodeBody::Value { text, .. }
-                                                if !text.trim().is_empty() =>
-                                            {
-                                                Some(text.trim().to_string())
-                                            }
-                                            _ => v_node.get("singer").map(|s| s.to_string()),
-                                        };
+                            let singer = match &child.body {
+                                NodeBody::Empty => {
+                                    if !is_initial {
+                                        return Err(FormatError::QimlDeserialize(format!(
+                                            "Repeated voice node for '{id}' must specify a singer in its body"
+                                        )));
+                                    }
+                                    None
+                                }
+                                NodeBody::Value { text, footer } => {
+                                    if footer.is_some() {
+                                        return Err(FormatError::QimlDeserialize(
+                                            "Voice node cannot have a footer".to_string(),
+                                        ));
+                                    }
+                                    let trimmed = text.trim();
+                                    if trimmed.is_empty() {
+                                        return Err(FormatError::QimlDeserialize(
+                                            "Voice singer body cannot be empty".to_string(),
+                                        ));
+                                    }
+                                    Some(trimmed.to_string())
+                                }
+                                NodeBody::Container(_) => {
+                                    return Err(FormatError::QimlDeserialize(
+                                        "Voice node cannot be a container".to_string(),
+                                    ));
+                                }
+                            };
 
-                                        metadata.voices.push(RawVoiceDecl { id, role, singer });
+                            metadata.voices.push(RawVoiceDecl {
+                                id,
+                                role,
+                                kind,
+                                singer,
+                            });
+                        }
+                        "source" => {
+                            reject_unknown_params(&child, &["kind", "name"])?;
+                            let kind = child
+                                .get("kind")
+                                .ok_or_else(|| {
+                                    FormatError::QimlDeserialize(
+                                        "Source missing 'kind' parameter".to_string(),
+                                    )
+                                })?
+                                .to_string();
+                            let name = child.get("name").map(str::to_string);
+                            let content = match &child.body {
+                                NodeBody::Value { text, footer } => {
+                                    if footer.is_some() {
+                                        return Err(FormatError::QimlDeserialize(
+                                            "Source node cannot have a footer".to_string(),
+                                        ));
+                                    }
+                                    let trimmed = text.trim();
+                                    if trimmed.is_empty() {
+                                        None
+                                    } else {
+                                        Some(trimmed.to_string())
                                     }
                                 }
-                            }
-                            "source" => {
-                                let kind = child
-                                    .get("type")
-                                    .or_else(|| child.get("kind"))
-                                    .ok_or_else(|| {
-                                        FormatError::QimlDeserialize(
-                                            "Source missing 'type' parameter".to_string(),
-                                        )
-                                    })?
-                                    .to_string();
-                                let name = child.get("name").map(|s| s.to_string());
-                                let content = match &child.body {
-                                    NodeBody::Value { text, .. } if !text.trim().is_empty() => {
-                                        Some(text.trim().to_string())
-                                    }
-                                    _ => None,
-                                };
-                                metadata.sources.push(Source {
-                                    kind,
-                                    name,
-                                    content,
-                                });
-                            }
-                            _ => {}
+                                NodeBody::Empty => None,
+                                NodeBody::Container(_) => {
+                                    return Err(FormatError::QimlDeserialize(
+                                        "Source node cannot be a container".to_string(),
+                                    ));
+                                }
+                            };
+                            metadata.sources.push(Source {
+                                kind,
+                                name,
+                                content,
+                            });
+                        }
+                        other => {
+                            return Err(FormatError::QimlDeserialize(format!(
+                                "Unknown metadata node '{other}'"
+                            )));
                         }
                     }
                 }
             }
             "lyrics" => {
+                reject_unknown_params(&node, &["offset"])?;
                 if let Some(offset_str) = node.get("offset") {
                     lyrics_offset = Some(SignedTimestamp::parse(offset_str)?);
                 }
 
-                if let NodeBody::Container(line_nodes) = node.body {
-                    for l_node in line_nodes {
-                        let kind = match l_node.name.as_str() {
-                            "line" => LineKind::Main,
-                            "bg" => LineKind::Background,
-                            other => {
-                                return Err(FormatError::QimlDeserialize(format!(
-                                    "Unknown lyric line '{other}', expected 'line' or 'bg'"
-                                )));
-                            }
-                        };
+                let line_nodes = match node.body {
+                    NodeBody::Container(line_nodes) => line_nodes,
+                    NodeBody::Empty => Vec::new(),
+                    NodeBody::Value { .. } => {
+                        return Err(FormatError::QimlDeserialize(
+                            "'lyrics' cannot have a value body".to_string(),
+                        ));
+                    }
+                };
 
-                        let offset = match l_node.get("offset") {
-                            Some(s) => parse_timestamp(s)?,
-                            None => Duration::ZERO,
-                        };
+                for l_node in line_nodes {
+                    let kind = match l_node.name.as_str() {
+                        "line" => LineKind::Main,
+                        "bg" => LineKind::Background,
+                        other => {
+                            return Err(FormatError::QimlDeserialize(format!(
+                                "Unknown lyric line '{other}', expected 'line' or 'bg'"
+                            )));
+                        }
+                    };
 
-                        let dur_str = l_node.get("duration").ok_or_else(|| {
-                            FormatError::QimlDeserialize(format!(
-                                "Line at {offset:?} missing 'duration' parameter"
-                            ))
-                        })?;
-                        let duration = parse_timestamp(dur_str)?;
+                    reject_unknown_params(&l_node, &["offset", "duration", "voice"])?;
 
-                        let voice = l_node.get("voice").map(|s| s.to_string());
+                    let offset = match l_node.get("offset") {
+                        Some(s) => parse_timestamp(s)?,
+                        None => Duration::ZERO,
+                    };
 
-                        let (text, footer) = match &l_node.body {
-                            NodeBody::Value { text, footer } => (text.as_str(), footer.as_deref()),
-                            NodeBody::Empty => ("", None),
-                            _ => {
+                    let dur_str = l_node.get("duration").ok_or_else(|| {
+                        FormatError::QimlDeserialize(format!(
+                            "Line at {offset:?} missing 'duration' parameter"
+                        ))
+                    })?;
+                    let duration = parse_timestamp(dur_str)?;
+
+                    let voices = match l_node.get("voice") {
+                        Some(v) => {
+                            let list: Vec<String> =
+                                v.split_whitespace().map(str::to_string).collect();
+                            if list.is_empty() {
                                 return Err(FormatError::QimlDeserialize(
-                                    "Lyric line cannot be a container".to_string(),
+                                    "Line 'voice' parameter cannot be empty".to_string(),
                                 ));
                             }
-                        };
+                            list
+                        }
+                        None => Vec::new(),
+                    };
 
-                        let segments = parse_qiml_inline_text(text, footer)?;
+                    let (text, footer) = match &l_node.body {
+                        NodeBody::Value { text, footer } => (text.as_str(), footer.as_deref()),
+                        NodeBody::Empty => {
+                            return Err(FormatError::QimlDeserialize(
+                                "Lyric line cannot be empty".to_string(),
+                            ));
+                        }
+                        NodeBody::Container(_) => {
+                            return Err(FormatError::QimlDeserialize(
+                                "Lyric line cannot be a container".to_string(),
+                            ));
+                        }
+                    };
 
-                        raw_lines.push(RawLine {
-                            kind,
-                            offset,
-                            duration,
-                            voice,
-                            segments,
-                        });
-                    }
+                    let segments = parse_qiml_inline_text(text, footer)?;
+
+                    raw_lines.push(RawLine {
+                        kind,
+                        offset,
+                        duration,
+                        voices,
+                        segments,
+                    });
                 }
             }
             _ => {}
@@ -199,4 +321,41 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
     };
 
     normalize_raw_mlyr(raw)
+}
+
+fn reject_unknown_params(node: &Node, allowed: &[&str]) -> Result<(), FormatError> {
+    for param in &node.params {
+        if !allowed.contains(&param.key.as_str()) {
+            return Err(FormatError::QimlDeserialize(format!(
+                "Unknown parameter '{}' on '{}'",
+                param.key, node.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn read_required_leaf_value(node: &Node, field: &str) -> Result<String, FormatError> {
+    match &node.body {
+        NodeBody::Value { text, footer } => {
+            if footer.is_some() {
+                return Err(FormatError::QimlDeserialize(format!(
+                    "'{field}' cannot have a footer"
+                )));
+            }
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Err(FormatError::QimlDeserialize(format!(
+                    "'{field}' cannot be empty"
+                )));
+            }
+            Ok(trimmed.to_string())
+        }
+        NodeBody::Empty => Err(FormatError::QimlDeserialize(format!(
+            "'{field}' cannot be empty"
+        ))),
+        NodeBody::Container(_) => Err(FormatError::QimlDeserialize(format!(
+            "'{field}' cannot be a container"
+        ))),
+    }
 }

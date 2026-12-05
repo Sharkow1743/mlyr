@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use mlyr::validation::ValidationError;
-use mlyr::{Line, LineKind, Metadata, MlyrBuilder, Segment, Source, Voice, VoiceId, VoiceRole};
+use mlyr::{
+    AgentKind, Line, LineKind, Metadata, MlyrBuilder, Segment, Singer, Source, Voice, VoiceId,
+    VoiceRole,
+};
 
 #[test]
 fn empty_document_fails() {
@@ -17,7 +20,7 @@ fn empty_metadata_text_fields_fail() {
         Err(ValidationError::EmptyMetadataField { field: "title" })
     ));
 
-    let res = MlyrBuilder::new().artist("\t\n").build();
+    let res = MlyrBuilder::new().artist("  ").build();
     assert!(matches!(
         res,
         Err(ValidationError::EmptyMetadataField { field: "artist" })
@@ -27,6 +30,12 @@ fn empty_metadata_text_fields_fail() {
     assert!(matches!(
         res,
         Err(ValidationError::EmptyMetadataField { field: "album" })
+    ));
+
+    let res = MlyrBuilder::new().title("Bad\nTitle").build();
+    assert!(matches!(
+        res,
+        Err(ValidationError::InvalidMetadataField { field: "title", .. })
     ));
 }
 
@@ -47,6 +56,12 @@ fn source_validation() {
         Err(ValidationError::EmptySourceType)
     ));
 
+    let bad_kind = Source::new("bad kind!", Some("Name".into()), None);
+    assert!(matches!(
+        bad_kind.validate(),
+        Err(ValidationError::InvalidSourceKind { .. })
+    ));
+
     let no_attrib = Source::new("web", None, None);
     assert!(matches!(
         no_attrib.validate(),
@@ -63,9 +78,13 @@ fn voice_validation() {
         VoiceId::new(""),
         Err(ValidationError::EmptyVoiceId)
     ));
+    assert!(matches!(
+        VoiceId::new("bad id"),
+        Err(ValidationError::InvalidVoiceId { .. })
+    ));
 
     let mut empty_singer = Voice::new(VoiceId::new("v1").unwrap(), VoiceRole::Primary);
-    empty_singer.singers.push("   ".to_string());
+    empty_singer.singers.push(Singer::person("   "));
     let mut meta = Metadata::default();
     meta.voices.push(empty_singer);
     assert!(matches!(
@@ -74,7 +93,7 @@ fn voice_validation() {
     ));
 
     let mut meta = Metadata::default();
-    for i in 1..=5 {
+    for i in 1..=4 {
         meta.voices.push(Voice::new(
             VoiceId::new(format!("v{i}")).unwrap(),
             VoiceRole::Primary,
@@ -82,7 +101,7 @@ fn voice_validation() {
     }
     assert!(matches!(
         meta.validate(),
-        Err(ValidationError::TooManyVoices { count: 5 })
+        Err(ValidationError::TooManyVoices { count: 4 })
     ));
 
     let mut meta_conflict = Metadata::default();
@@ -97,15 +116,136 @@ fn voice_validation() {
         meta_conflict.validate(),
         Err(ValidationError::ConflictingVoiceRole { .. })
     ));
+
+    // Role hierarchy: secondary without primary
+    let mut no_primary = Metadata::default();
+    no_primary
+        .voices
+        .push(Voice::new(VoiceId::v2(), VoiceRole::Secondary));
+    assert!(matches!(
+        no_primary.validate(),
+        Err(ValidationError::MissingPrimaryVoice)
+    ));
+
+    // Role hierarchy: tertiary without secondary
+    let mut no_secondary = Metadata::default();
+    no_secondary
+        .voices
+        .push(Voice::new(VoiceId::v1(), VoiceRole::Primary));
+    no_secondary
+        .voices
+        .push(Voice::new(VoiceId::v3(), VoiceRole::Tertiary));
+    assert!(matches!(
+        no_secondary.validate(),
+        Err(ValidationError::MissingSecondaryVoice)
+    ));
+
+    // "default" cannot be secondary
+    let mut bad_default = Metadata::default();
+    bad_default
+        .voices
+        .push(Voice::new(VoiceId::v1(), VoiceRole::Primary));
+    bad_default
+        .voices
+        .push(Voice::new(VoiceId::default_id(), VoiceRole::Secondary));
+    assert!(matches!(
+        bad_default.validate(),
+        Err(ValidationError::InvalidDefaultVoiceRole {
+            role: VoiceRole::Secondary
+        })
+    ));
+
+    // Max 4 singers per voice
+    let mut too_many_singers = Voice::new(VoiceId::v1(), VoiceRole::Primary);
+    for i in 1..=5 {
+        too_many_singers
+            .singers
+            .push(Singer::new(format!("Singer {i}"), AgentKind::Group));
+    }
+    let mut meta_singers = Metadata::default();
+    meta_singers.voices.push(too_many_singers);
+    assert!(matches!(
+        meta_singers.validate(),
+        Err(ValidationError::TooManySingers { count: 5, .. })
+    ));
+}
+
+#[test]
+fn unused_voice_and_voices_without_lyrics_fail() {
+    let res = MlyrBuilder::new()
+        .add_voice(Voice::primary("v1").unwrap())
+        .build();
+    assert!(matches!(res, Err(ValidationError::VoicesWithoutLyrics)));
+
+    let res = MlyrBuilder::new()
+        .add_voice(Voice::primary("v1").unwrap())
+        .add_voice(Voice::secondary("v2").unwrap())
+        .add_line(Line {
+            kind: LineKind::Main,
+            offset: Duration::from_secs(1),
+            duration: Duration::from_secs(2),
+            voices: vec![VoiceId::v1()],
+            segments: vec![Segment {
+                offset: Duration::ZERO,
+                text: "Solo".into(),
+            }],
+        })
+        .build();
+    assert!(matches!(res, Err(ValidationError::UnusedVoice { .. })));
 }
 
 #[test]
 fn line_validation_errors() {
+    let empty_line = Line {
+        kind: LineKind::Main,
+        offset: Duration::from_secs(1),
+        duration: Duration::from_secs(2),
+        voices: vec![VoiceId::default_id()],
+        segments: vec![Segment {
+            offset: Duration::ZERO,
+            text: "   ".into(),
+        }],
+    };
+    assert!(matches!(
+        empty_line.validate_local(),
+        Err(ValidationError::EmptyLine { .. })
+    ));
+
+    let no_voices = Line {
+        kind: LineKind::Main,
+        offset: Duration::from_secs(1),
+        duration: Duration::from_secs(2),
+        voices: Vec::new(),
+        segments: vec![Segment {
+            offset: Duration::ZERO,
+            text: "Hi".into(),
+        }],
+    };
+    assert!(matches!(
+        no_voices.validate_local(),
+        Err(ValidationError::LineMissingVoices { .. })
+    ));
+
+    let dup_voices = Line {
+        kind: LineKind::Main,
+        offset: Duration::from_secs(1),
+        duration: Duration::from_secs(2),
+        voices: vec![VoiceId::v1(), VoiceId::v1()],
+        segments: vec![Segment {
+            offset: Duration::ZERO,
+            text: "Hi".into(),
+        }],
+    };
+    assert!(matches!(
+        dup_voices.validate_local(),
+        Err(ValidationError::DuplicateLineVoice { .. })
+    ));
+
     let zero_dur = Line {
         kind: LineKind::Main,
         offset: Duration::from_secs(18),
         duration: Duration::ZERO,
-        voice: VoiceId::default_id(),
+        voices: vec![VoiceId::default_id()],
         segments: vec![Segment {
             offset: Duration::ZERO,
             text: "Never gonna give you up".into(),
@@ -120,7 +260,7 @@ fn line_validation_errors() {
         kind: LineKind::Main,
         offset: Duration::from_secs(18),
         duration: Duration::from_secs(5),
-        voice: VoiceId::default_id(),
+        voices: vec![VoiceId::default_id()],
         segments: vec![
             Segment {
                 offset: Duration::from_secs(2),
@@ -141,7 +281,7 @@ fn line_validation_errors() {
         kind: LineKind::Main,
         offset: Duration::from_secs(18),
         duration: Duration::from_secs(2),
-        voice: VoiceId::default_id(),
+        voices: vec![VoiceId::default_id()],
         segments: vec![Segment {
             offset: Duration::from_secs(3),
             text: "Never gonna give you up".into(),
@@ -159,7 +299,7 @@ fn line_concurrency_and_ordering() {
         kind: LineKind::Main,
         offset: Duration::from_secs(18),
         duration: Duration::from_secs(10),
-        voice: VoiceId::default_id(),
+        voices: vec![VoiceId::default_id()],
         segments: vec![Segment {
             offset: Duration::ZERO,
             text: "We're no strangers to love".into(),
@@ -169,7 +309,7 @@ fn line_concurrency_and_ordering() {
         kind: LineKind::Main,
         offset: Duration::from_secs(20),
         duration: Duration::from_secs(3),
-        voice: VoiceId::default_id(),
+        voices: vec![VoiceId::default_id()],
         segments: vec![Segment {
             offset: Duration::ZERO,
             text: "You know the rules".into(),
@@ -188,7 +328,7 @@ fn line_concurrency_and_ordering() {
         kind: LineKind::Background,
         offset: Duration::from_secs(43),
         duration: Duration::from_secs(4),
-        voice: VoiceId::default_id(),
+        voices: vec![VoiceId::default_id()],
         segments: vec![Segment {
             offset: Duration::ZERO,
             text: "(Give you up)".into(),
@@ -198,7 +338,7 @@ fn line_concurrency_and_ordering() {
         kind: LineKind::Background,
         offset: Duration::from_secs(45),
         duration: Duration::from_secs(4),
-        voice: VoiceId::default_id(),
+        voices: vec![VoiceId::default_id()],
         segments: vec![Segment {
             offset: Duration::ZERO,
             text: "(Ooh give you up)".into(),

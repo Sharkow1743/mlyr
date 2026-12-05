@@ -1,15 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::ConversionError;
 use crate::builders::MlyrBuilder;
 use crate::format::SignedTimestamp;
-use crate::model::{Line, LineKind, Mlyr, Segment, Source, Voice, VoiceId, VoiceRole};
+use crate::model::{AgentKind, Line, LineKind, Mlyr, Segment, Source, Voice, VoiceId, VoiceRole};
 
 use super::inline::{
     contains_inline_word_timestamp, extract_inline_bg_blocks, extract_voice_prefix,
-    is_wrapped_in_parens, parse_inline_segments, register_voice_role, strip_bg_marker,
-    strip_standalone_bg_bracket,
+    is_wrapped_in_parens, parse_inline_segments, strip_bg_marker, strip_standalone_bg_bracket,
 };
 use super::timestamp::{parse_lrc_length, parse_lrc_timestamp};
 
@@ -21,7 +20,7 @@ struct ParsedLrcEntry {
     kind: LineKind,
     offset: Duration,
     explicit_end: Option<Duration>,
-    voice: Option<String>,
+    voices: Vec<String>,
     segments: Vec<Segment>,
     parenthesized_bg_candidate: bool,
 }
@@ -41,7 +40,6 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
     let mut parsed_entries: Vec<ParsedLrcEntry> = Vec::new();
     let mut metadata = ParsedLrcMetadata::default();
     let mut lyrics_offset: Option<SignedTimestamp> = None;
-    let mut voice_roles: HashMap<String, VoiceRole> = HashMap::new();
 
     for raw_line in content.lines() {
         let raw_line = raw_line.trim();
@@ -60,14 +58,18 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
                 format_name: "Lrc",
                 message: format!("Background tag lacks timestamp: '{raw_line}'"),
             })?;
-            parsed_entries.push(ParsedLrcEntry {
-                kind: LineKind::Background,
-                offset,
-                explicit_end,
-                voice: None,
-                segments,
-                parenthesized_bg_candidate: false,
-            });
+            if is_empty_segments(&segments) {
+                close_previous_entry(&mut parsed_entries, Some(LineKind::Background), offset);
+            } else {
+                parsed_entries.push(ParsedLrcEntry {
+                    kind: LineKind::Background,
+                    offset,
+                    explicit_end,
+                    voices: Vec::new(),
+                    segments,
+                    parenthesized_bg_candidate: false,
+                });
+            }
             continue;
         }
 
@@ -80,13 +82,7 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
         }
 
         if remainder.is_empty() {
-            if timestamps.len() == 1 {
-                if let Some(prev) = parsed_entries.last_mut() {
-                    if prev.explicit_end.is_none() && timestamps[0] > prev.offset {
-                        prev.explicit_end = Some(timestamps[0]);
-                    }
-                }
-            }
+            close_previous_entry(&mut parsed_entries, None, timestamps[0]);
             continue;
         }
 
@@ -104,39 +100,50 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
             (body_after_line_ts.to_string(), Vec::new())
         };
 
-        let (voice, main_body_no_voice) = extract_voice_prefix(main_body.trim());
-        if let Some(ref vid) = voice {
-            register_voice_role(&mut voice_roles, vid);
-        }
-
+        let (voices, main_body_no_voice) = extract_voice_prefix(main_body.trim());
         let main_trimmed = main_body_no_voice.trim();
-        if !main_trimmed.is_empty() {
-            if let Some(bg_inner) = strip_bg_marker(main_trimmed) {
-                for &ts in &line_timestamps {
-                    let (segments, first_ts, explicit_end) =
-                        parse_inline_segments(bg_inner, Some(ts));
+
+        if main_trimmed.is_empty() {
+            if inline_bgs.is_empty() {
+                close_previous_entry(
+                    &mut parsed_entries,
+                    Some(LineKind::Main),
+                    line_timestamps[0],
+                );
+            }
+        } else if let Some(bg_inner) = strip_bg_marker(main_trimmed) {
+            for &ts in &line_timestamps {
+                let (segments, first_ts, explicit_end) = parse_inline_segments(bg_inner, Some(ts));
+                let offset = first_ts.unwrap_or(ts);
+                if is_empty_segments(&segments) {
+                    close_previous_entry(&mut parsed_entries, Some(LineKind::Background), offset);
+                } else {
                     parsed_entries.push(ParsedLrcEntry {
                         kind: LineKind::Background,
-                        offset: first_ts.unwrap_or(ts),
+                        offset,
                         explicit_end,
-                        voice: voice.clone(),
+                        voices: voices.clone(),
                         segments,
                         parenthesized_bg_candidate: false,
                     });
                 }
-            } else {
-                for &ts in &line_timestamps {
-                    let (segments, _, explicit_end) = parse_inline_segments(main_trimmed, Some(ts));
-                    let full_text: String = segments.iter().map(|s| s.text.as_str()).collect();
-                    parsed_entries.push(ParsedLrcEntry {
-                        kind: LineKind::Main,
-                        offset: ts,
-                        explicit_end,
-                        voice: voice.clone(),
-                        segments,
-                        parenthesized_bg_candidate: is_wrapped_in_parens(full_text.trim()),
-                    });
+            }
+        } else {
+            for &ts in &line_timestamps {
+                let (segments, _, explicit_end) = parse_inline_segments(main_trimmed, Some(ts));
+                if is_empty_segments(&segments) {
+                    close_previous_entry(&mut parsed_entries, Some(LineKind::Main), ts);
+                    continue;
                 }
+                let full_text: String = segments.iter().map(|s| s.text.as_str()).collect();
+                parsed_entries.push(ParsedLrcEntry {
+                    kind: LineKind::Main,
+                    offset: ts,
+                    explicit_end,
+                    voices: voices.clone(),
+                    segments,
+                    parenthesized_bg_candidate: is_wrapped_in_parens(full_text.trim()),
+                });
             }
         }
 
@@ -144,20 +151,26 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
         for bg_inner in inline_bgs {
             let (segments, first_ts, explicit_end) =
                 parse_inline_segments(&bg_inner, Some(parent_ts));
-            parsed_entries.push(ParsedLrcEntry {
-                kind: LineKind::Background,
-                offset: first_ts.unwrap_or(parent_ts),
-                explicit_end,
-                voice: voice.clone(),
-                segments,
-                parenthesized_bg_candidate: false,
-            });
+            let offset = first_ts.unwrap_or(parent_ts);
+            if is_empty_segments(&segments) {
+                close_previous_entry(&mut parsed_entries, Some(LineKind::Background), offset);
+            } else {
+                parsed_entries.push(ParsedLrcEntry {
+                    kind: LineKind::Background,
+                    offset,
+                    explicit_end,
+                    voices: voices.clone(),
+                    segments,
+                    parenthesized_bg_candidate: false,
+                });
+            }
         }
     }
 
     promote_parenthesized_backgrounds(&mut parsed_entries);
     parsed_entries.sort_by_key(|e| (e.offset, e.kind == LineKind::Background));
 
+    let voice_decls = resolve_lrc_voices(&mut parsed_entries);
     let lines = finalize_durations(&parsed_entries, metadata.length)?;
 
     let mut builder = MlyrBuilder::new();
@@ -174,10 +187,8 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
         .length_opt(metadata.length)
         .add_sources(metadata.sources);
 
-    let mut voices: Vec<(String, VoiceRole)> = voice_roles.into_iter().collect();
-    voices.sort_by(|a, b| a.0.cmp(&b.0));
-    for (vid, role) in voices {
-        builder = builder.add_voice(Voice::new(VoiceId::new(vid)?, role));
+    for (vid, role, kind) in voice_decls {
+        builder = builder.add_voice(Voice::with_kind(VoiceId::new(vid)?, role, kind));
     }
 
     builder = builder.add_lines(lines);
@@ -186,6 +197,94 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
     }
 
     Ok(builder.build()?)
+}
+
+fn is_empty_segments(segments: &[Segment]) -> bool {
+    segments.is_empty() || segments.iter().all(|s| s.text.trim().is_empty())
+}
+
+fn close_previous_entry(
+    entries: &mut [ParsedLrcEntry],
+    kind_filter: Option<LineKind>,
+    ts: Duration,
+) {
+    let target = match kind_filter {
+        Some(k) => entries.iter_mut().rfind(|e| e.kind == k),
+        None => entries.last_mut(),
+    };
+    if let Some(prev) = target {
+        if prev.explicit_end.is_none() && ts > prev.offset {
+            prev.explicit_end = Some(ts);
+        }
+    }
+}
+
+fn resolve_lrc_voices(entries: &mut [ParsedLrcEntry]) -> Vec<(String, VoiceRole, AgentKind)> {
+    let mut non_group_ids: Vec<String> = Vec::new();
+    let mut has_v1000 = false;
+
+    for entry in entries.iter() {
+        for vid in &entry.voices {
+            if vid == "v1000" {
+                has_v1000 = true;
+            } else if !non_group_ids.contains(vid) {
+                non_group_ids.push(vid.clone());
+            }
+        }
+    }
+
+    non_group_ids.sort();
+
+    // If `v1000` is used alongside solo voices, expand `v1000` into a multi-voice group line
+    // (keeping total declared voices <= 3). If `v1000` is the only or <=3 voice with no >3 issue,
+    // keep it as a Group-kind voice only when <= 2 solo voices exist and `v1000` wasn't meant as all.
+    let expand_v1000 = has_v1000 && !non_group_ids.is_empty();
+    if expand_v1000 {
+        let group_target: Vec<String> = non_group_ids.iter().take(3).cloned().collect();
+        for entry in entries.iter_mut() {
+            if entry.voices.iter().any(|v| v == "v1000") {
+                let mut next = Vec::new();
+                for v in &entry.voices {
+                    if v == "v1000" {
+                        for gv in &group_target {
+                            if !next.contains(gv) {
+                                next.push(gv.clone());
+                            }
+                        }
+                    } else if !next.contains(v) {
+                        next.push(v.clone());
+                    }
+                }
+                entry.voices = next;
+            }
+        }
+    } else if has_v1000 {
+        non_group_ids.push("v1000".to_string());
+    }
+
+    if non_group_ids.is_empty() {
+        return Vec::new();
+    }
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for vid in non_group_ids {
+        if !seen.insert(vid.clone()) {
+            continue;
+        }
+        let role = match out.len() {
+            0 => VoiceRole::Primary,
+            1 => VoiceRole::Secondary,
+            _ => VoiceRole::Tertiary,
+        };
+        let kind = if vid == "v1000" {
+            AgentKind::Group
+        } else {
+            AgentKind::Person
+        };
+        out.push((vid, role, kind));
+    }
+    out
 }
 
 fn is_metadata_tag_line(line: &str) -> bool {
@@ -348,16 +447,24 @@ fn finalize_durations(
             }
         };
 
-        let voice = match entry.voice.as_deref() {
-            Some(v) => VoiceId::new(v)?,
-            None => VoiceId::default_id(),
+        let voices = if entry.voices.is_empty() {
+            vec![VoiceId::default_id()]
+        } else {
+            let mut list = Vec::with_capacity(entry.voices.len());
+            for v in &entry.voices {
+                let vid = VoiceId::new(v.as_str())?;
+                if !list.contains(&vid) {
+                    list.push(vid);
+                }
+            }
+            list
         };
 
         lines.push(Line {
             kind: entry.kind,
             offset: entry.offset,
             duration,
-            voice,
+            voices,
             segments: entry.segments.clone(),
         });
     }

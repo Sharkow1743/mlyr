@@ -12,7 +12,7 @@ pub use metadata::Metadata;
 pub use segment::Segment;
 pub use source::Source;
 pub use sync_kind::SyncKind;
-pub use voice::{Voice, VoiceId, VoiceRole};
+pub use voice::{AgentKind, Singer, Voice, VoiceId, VoiceRole};
 
 use std::time::Duration;
 

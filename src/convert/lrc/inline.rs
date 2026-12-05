@@ -1,7 +1,6 @@
-use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::model::{Segment, VoiceRole};
+use crate::model::Segment;
 
 use super::timestamp::parse_lrc_timestamp;
 
@@ -54,7 +53,7 @@ pub(super) fn extract_inline_bg_blocks(body: &str) -> (String, Vec<String>) {
     (main_out, bg_blocks)
 }
 
-pub(super) fn extract_voice_prefix(body: &str) -> (Option<String>, &str) {
+pub(super) fn extract_voice_prefix(body: &str) -> (Vec<String>, &str) {
     // Walaoke duet prefixes: `M:`, `F:`, `D:`
     for prefix in ["M:", "F:", "D:"] {
         if let Some(rest) = body.strip_prefix(prefix) {
@@ -63,12 +62,12 @@ pub(super) fn extract_voice_prefix(body: &str) -> (Option<String>, &str) {
                 || rest.starts_with('<')
                 || rest.starts_with('[')
             {
-                let voice_id = match prefix {
-                    "M:" => "v1",
-                    "F:" => "v2",
-                    _ => "v1000",
+                let voices = match prefix {
+                    "M:" => vec!["v1".to_string()],
+                    "F:" => vec!["v2".to_string()],
+                    _ => vec!["v1".to_string(), "v2".to_string()],
                 };
-                return (Some(voice_id.to_string()), rest.trim_start_matches(' '));
+                return (voices, rest.trim_start_matches(' '));
             }
         }
     }
@@ -80,21 +79,12 @@ pub(super) fn extract_voice_prefix(body: &str) -> (Option<String>, &str) {
             if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
                 let after_colon = &rest_after_v[colon_idx + 1..];
                 let trimmed = after_colon.strip_prefix(' ').unwrap_or(after_colon);
-                return (Some(format!("v{digits}")), trimmed);
+                return (vec![format!("v{digits}")], trimmed);
             }
         }
     }
 
-    (None, body)
-}
-
-pub(super) fn register_voice_role(map: &mut HashMap<String, VoiceRole>, id: &str) {
-    map.entry(id.to_string()).or_insert_with(|| match id {
-        "v1000" => VoiceRole::Group,
-        "v2" => VoiceRole::Secondary,
-        "v3" => VoiceRole::Tertiary,
-        _ => VoiceRole::Primary,
-    });
+    (Vec::new(), body)
 }
 
 pub(super) fn contains_inline_word_timestamp(body: &str) -> bool {

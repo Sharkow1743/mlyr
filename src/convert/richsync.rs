@@ -64,11 +64,15 @@ impl LyricsConverter for Richsync {
                 segs
             };
 
+            if segments.is_empty() || segments.iter().all(|s| s.text.trim().is_empty()) {
+                continue;
+            }
+
             raw_lines.push(RawLine {
                 kind: LineKind::Main,
                 offset: line_offset,
                 duration,
-                voice: None,
+                voices: Vec::new(),
                 segments,
             });
         }

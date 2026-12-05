@@ -1,7 +1,7 @@
 use crate::format::FormatError;
 use crate::format::inline_text::format_qiml_inline_text;
 use crate::format::timestamp::{format_position, format_short_duration};
-use crate::model::{LineKind, Mlyr, VoiceRole};
+use crate::model::{AgentKind, LineKind, Mlyr, VoiceRole};
 use qiml::model::{Document, Node, NodeBody};
 use qiml::writer::Writer;
 
@@ -27,31 +27,44 @@ pub(crate) fn serialize_qiml(mlyr: &Mlyr, compact: bool) -> Result<String, Forma
             meta_children.push(Node::value("length", format_position(length)));
         }
 
-        if !meta.voices.is_empty() {
-            let mut v_children = Vec::new();
-            for voice in &meta.voices {
-                let role_name = match voice.role {
-                    VoiceRole::Primary => "primary",
-                    VoiceRole::Secondary => "secondary",
-                    VoiceRole::Tertiary => "tertiary",
-                    VoiceRole::Group => "group",
-                };
+        for voice in &meta.voices {
+            let role_str = match voice.role {
+                VoiceRole::Primary => "primary",
+                VoiceRole::Secondary => "secondary",
+                VoiceRole::Tertiary => "tertiary",
+            };
 
-                if voice.singers.is_empty() {
-                    v_children.push(Node::leaf(role_name).with_key_value("id", voice.id.as_str()));
-                } else {
-                    for singer in &voice.singers {
-                        v_children.push(
-                            Node::value(role_name, singer).with_key_value("id", voice.id.as_str()),
-                        );
+            if voice.singers.is_empty() {
+                meta_children.push(
+                    Node::leaf("voice")
+                        .with_key_value("id", voice.id.as_str())
+                        .with_enum("role", role_str)
+                        .with_enum("kind", agent_kind_str(voice.kind)),
+                );
+            } else {
+                let base_kind = voice.singers[0].kind;
+                for (idx, singer) in voice.singers.iter().enumerate() {
+                    let mut v_node =
+                        Node::value("voice", &singer.name).with_key_value("id", voice.id.as_str());
+                    if idx == 0 {
+                        v_node = v_node
+                            .with_enum("role", role_str)
+                            .with_enum("kind", agent_kind_str(singer.kind));
+                    } else if singer.kind != base_kind {
+                        v_node = v_node.with_enum("kind", agent_kind_str(singer.kind));
                     }
+                    meta_children.push(v_node);
                 }
             }
-            meta_children.push(Node::container("voices", v_children));
         }
 
         for src in &meta.sources {
-            let mut node = Node::leaf("source").with_key_value("type", &src.kind);
+            let mut node = Node::leaf("source");
+            if is_qiml_ident(&src.kind) {
+                node = node.with_enum("kind", &src.kind);
+            } else {
+                node = node.with_key_value("kind", &src.kind);
+            }
             if let Some(ref name) = src.name {
                 node = node.with_key_value("name", name);
             }
@@ -84,8 +97,9 @@ pub(crate) fn serialize_qiml(mlyr: &Mlyr, compact: bool) -> Result<String, Forma
 
             l_node = l_node.with_key_value("duration", format_short_duration(line.duration));
 
-            if !(omit_default_voice && line.voice.is_default()) {
-                l_node = l_node.with_key_value("voice", line.voice.as_str());
+            if !(omit_default_voice && line.voices.len() == 1 && line.voices[0].is_default()) {
+                let joined: Vec<&str> = line.voices.iter().map(|v| v.as_str()).collect();
+                l_node = l_node.with_key_value("voice", joined.join(" "));
             }
 
             let (text, footer) = format_qiml_inline_text(&line.segments);
@@ -107,4 +121,21 @@ pub(crate) fn serialize_qiml(mlyr: &Mlyr, compact: bool) -> Result<String, Forma
         .map_err(|e| FormatError::QimlSerialize(e.to_string()))?;
 
     String::from_utf8(w.into_inner()).map_err(|e| FormatError::QimlSerialize(e.to_string()))
+}
+
+fn agent_kind_str(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::Person => "person",
+        AgentKind::Character => "character",
+        AgentKind::Group => "group",
+    }
+}
+
+fn is_qiml_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }

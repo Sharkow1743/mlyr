@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use mlyr::{
-    IntoOffset, LineBuilder, LineKind, MlyrBuilder, SignedTimestamp, Voice, VoiceId, VoiceRole,
+    IntoOffset, LineBuilder, LineKind, MlyrBuilder, SignedTimestamp, Singer, Voice, VoiceId,
+    VoiceRole,
 };
 
 #[test]
@@ -32,6 +33,7 @@ fn test_line_builder() {
     assert_eq!(line.kind, LineKind::Main);
     assert_eq!(line.offset, Duration::from_millis(18500));
     assert_eq!(line.duration, Duration::from_millis(3500));
+    assert_eq!(line.voices, vec![VoiceId::default_id()]);
     assert_eq!(line.segments.len(), 2);
     assert_eq!(line.segments[1].offset, Duration::from_millis(1500));
     assert_eq!(line.segments[1].text, "give you up");
@@ -41,6 +43,11 @@ fn test_line_builder() {
 fn test_mlyr_builder_voice_deduplication() {
     let v1 = Voice::new(VoiceId::new("v1").unwrap(), VoiceRole::Primary).with_singer("Rick Astley");
     let v2 = Voice::new(VoiceId::new("v1").unwrap(), VoiceRole::Primary).with_singer("Chorus");
+    let line = LineBuilder::main(1.0, 2.0)
+        .voice(VoiceId::v1())
+        .add_segment(0.0, "Never gonna give you up")
+        .build()
+        .unwrap();
 
     let mlyr = MlyrBuilder::new()
         .title("Never Gonna Give You Up")
@@ -48,12 +55,16 @@ fn test_mlyr_builder_voice_deduplication() {
         .album("Whenever You Need Somebody")
         .add_voice(v1)
         .add_voice(v2)
+        .add_line(line)
         .build()
         .unwrap();
 
     let meta = mlyr.metadata().unwrap();
     assert_eq!(meta.voices.len(), 1);
-    assert_eq!(meta.voices[0].singers, vec!["Rick Astley", "Chorus"]);
+    assert_eq!(
+        meta.voices[0].singers,
+        vec![Singer::person("Rick Astley"), Singer::person("Chorus")]
+    );
 }
 
 #[test]

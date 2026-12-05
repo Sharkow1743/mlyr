@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::ConversionError;
 use crate::format::normalize::{RawLine, RawMetadata, RawMlyr, RawVoiceDecl, normalize_raw_mlyr};
-use crate::model::{LineKind, Mlyr, Segment, Source, VoiceRole};
+use crate::model::{AgentKind, LineKind, Mlyr, Segment, Source, VoiceRole};
 
 use super::time::{parse_ttml_time, resolve_end_or_dur};
 use super::xml_dom::{XmlElement, XmlNode, as_element, parse_xml_root};
@@ -11,10 +11,17 @@ use super::xml_dom::{XmlElement, XmlNode, as_element, parse_xml_root};
 const MIN_LINE_DURATION: Duration = Duration::from_millis(1);
 const DEFAULT_TAIL_DURATION: Duration = Duration::from_secs(5);
 
+struct ParsedTtmlAgent {
+    id: String,
+    kind: AgentKind,
+    names: Vec<String>,
+    actor: Option<String>,
+}
+
 struct ParsedP {
     begin: Option<Duration>,
     end: Option<Duration>,
-    voice: Option<String>,
+    voices: Vec<String>,
     main_segments: Vec<(Option<Duration>, Option<Duration>, String)>,
     bg_items: Vec<ParsedBg>,
 }
@@ -22,6 +29,7 @@ struct ParsedP {
 struct ParsedBg {
     begin: Option<Duration>,
     end: Option<Duration>,
+    voices: Vec<String>,
     segments: Vec<(Option<Duration>, Option<Duration>, String)>,
 }
 
@@ -37,19 +45,25 @@ pub(super) fn parse_ttml(input: &str) -> Result<Mlyr, ConversionError> {
     let mut metadata = RawMetadata::default();
     let mut artists: Vec<String> = Vec::new();
     let mut songwriters: Vec<String> = Vec::new();
-    let mut declared_voices: HashMap<String, usize> = HashMap::new();
+    let mut declared_agents: Vec<ParsedTtmlAgent> = Vec::new();
+    let mut agent_idx_by_id: HashMap<String, usize> = HashMap::new();
 
     for head in root.children.iter().filter_map(as_element) {
         if head.local_name() == "head" {
-            for meta_el in head.children.iter().filter_map(as_element) {
-                if meta_el.local_name() == "metadata" {
-                    parse_ttml_metadata(
-                        meta_el,
+            for child in head.children.iter().filter_map(as_element) {
+                match child.local_name() {
+                    "agent" => {
+                        register_ttml_agent(child, &mut declared_agents, &mut agent_idx_by_id)
+                    }
+                    "metadata" => parse_ttml_metadata(
+                        child,
                         &mut metadata,
                         &mut artists,
                         &mut songwriters,
-                        &mut declared_voices,
-                    );
+                        &mut declared_agents,
+                        &mut agent_idx_by_id,
+                    ),
+                    _ => {}
                 }
             }
         }
@@ -88,63 +102,71 @@ pub(super) fn parse_ttml(input: &str) -> Result<Mlyr, ConversionError> {
     let mut parsed_ps: Vec<(ParsedP, Option<Duration>)> = Vec::new();
     collect_body_paragraphs(body, None, None, &mut parsed_ps)?;
 
-    for (p, _) in &parsed_ps {
-        if let Some(ref agent_id) = p.voice {
-            if !declared_voices.contains_key(agent_id) {
-                let role = infer_role_from_id(agent_id, metadata.voices.len());
-                let idx = metadata.voices.len();
-                declared_voices.insert(agent_id.clone(), idx);
-                metadata.voices.push(RawVoiceDecl {
-                    id: agent_id.clone(),
-                    role,
-                    singer: None,
-                });
-            }
-        }
-    }
-
-    let mut raw_main = Vec::new();
-    let mut raw_bg = Vec::new();
+    let mut raw_main: Vec<(Duration, Option<Duration>, Vec<String>, Vec<Segment>)> = Vec::new();
+    let mut raw_bg: Vec<(Duration, Option<Duration>, Vec<String>, Vec<Segment>)> = Vec::new();
 
     for (p, div_end) in parsed_ps {
         if !p.main_segments.is_empty() {
             let first_span_begin = p.main_segments.iter().find_map(|(b, _, _)| *b);
             let last_span_end = p.main_segments.iter().rev().find_map(|(_, e, _)| *e);
-
             let line_begin = p.begin.or(first_span_begin).unwrap_or(Duration::ZERO);
-            let line_end = if !p.bg_items.is_empty() {
-                last_span_end.or(p.end).or(div_end)
-            } else {
-                match (p.end, last_span_end) {
-                    (Some(pe), Some(se)) => Some(pe.max(se)),
-                    (Some(pe), None) => Some(pe),
-                    (None, Some(se)) => Some(se),
-                    (None, None) => div_end,
-                }
-            };
 
-            let segments = build_segments(line_begin, p.main_segments);
-            raw_main.push((line_begin, line_end, p.voice.clone(), segments));
+            if is_empty_raw_segments(&p.main_segments) {
+                if let Some(ts) = p.begin.or(first_span_begin) {
+                    close_prev_track_line(&mut raw_main, ts);
+                }
+            } else {
+                let line_end = if !p.bg_items.is_empty() {
+                    last_span_end.or(p.end).or(div_end)
+                } else {
+                    match (p.end, last_span_end) {
+                        (Some(pe), Some(se)) => Some(pe.max(se)),
+                        (Some(pe), None) => Some(pe),
+                        (None, Some(se)) => Some(se),
+                        (None, None) => div_end,
+                    }
+                };
+                let segments = build_segments(line_begin, p.main_segments);
+                raw_main.push((line_begin, line_end, p.voices.clone(), segments));
+            }
+        } else if let Some(ts) = p.begin {
+            close_prev_track_line(&mut raw_main, ts);
         }
 
         for bg in p.bg_items {
             if bg.segments.is_empty() {
+                if let Some(ts) = bg.begin {
+                    close_prev_track_line(&mut raw_bg, ts);
+                }
                 continue;
             }
             let first_span_begin = bg.segments.iter().find_map(|(b, _, _)| *b);
             let last_span_end = bg.segments.iter().rev().find_map(|(_, e, _)| *e);
-
             let bg_begin = bg
                 .begin
                 .or(first_span_begin)
                 .or(p.begin)
                 .unwrap_or(Duration::ZERO);
-            let bg_end = bg.end.or(last_span_end).or(p.end).or(div_end);
 
+            if is_empty_raw_segments(&bg.segments) {
+                if let Some(ts) = bg.begin.or(first_span_begin) {
+                    close_prev_track_line(&mut raw_bg, ts);
+                }
+                continue;
+            }
+
+            let bg_end = bg.end.or(last_span_end).or(p.end).or(div_end);
             let segments = build_segments(bg_begin, bg.segments);
-            raw_bg.push((bg_begin, bg_end, p.voice.clone(), segments));
+            raw_bg.push((bg_begin, bg_end, bg.voices, segments));
         }
     }
+
+    metadata.voices = resolve_ttml_voices(
+        &declared_agents,
+        &agent_idx_by_id,
+        &mut raw_main,
+        &mut raw_bg,
+    );
 
     raw_main.sort_by_key(|(b, _, _, _)| *b);
     raw_bg.sort_by_key(|(b, _, _, _)| *b);
@@ -167,12 +189,153 @@ pub(super) fn parse_ttml(input: &str) -> Result<Mlyr, ConversionError> {
     Ok(normalize_raw_mlyr(raw_mlyr)?)
 }
 
+fn is_empty_raw_segments(segs: &[(Option<Duration>, Option<Duration>, String)]) -> bool {
+    segs.iter().all(|(_, _, t)| t.trim().is_empty())
+}
+
+fn close_prev_track_line(
+    lines: &mut [(Duration, Option<Duration>, Vec<String>, Vec<Segment>)],
+    ts: Duration,
+) {
+    if let Some(prev) = lines.last_mut() {
+        if prev.1.is_none() && ts > prev.0 {
+            prev.1 = Some(ts);
+        }
+    }
+}
+
+fn resolve_ttml_voices(
+    declared_agents: &[ParsedTtmlAgent],
+    agent_idx_by_id: &HashMap<String, usize>,
+    raw_main: &mut [(Duration, Option<Duration>, Vec<String>, Vec<Segment>)],
+    raw_bg: &mut [(Duration, Option<Duration>, Vec<String>, Vec<Segment>)],
+) -> Vec<RawVoiceDecl> {
+    let mut used_ids: Vec<String> = Vec::new();
+    for (_, _, voices, _) in raw_main.iter().chain(raw_bg.iter()) {
+        for vid in voices {
+            if !used_ids.contains(vid) {
+                used_ids.push(vid.clone());
+            }
+        }
+    }
+
+    if used_ids.is_empty() {
+        return Vec::new();
+    }
+
+    // Expand Apple Music `v1000` (or un-named group when other solo agents exist) into multi-voice lines
+    let solo_ids: Vec<String> = used_ids
+        .iter()
+        .filter(|id| {
+            let is_group_v1000 = id.as_str() == "v1000"
+                && agent_idx_by_id.get(id.as_str()).is_none_or(|&idx| {
+                    declared_agents[idx].kind == AgentKind::Group
+                        && declared_agents[idx].names.is_empty()
+                });
+            !is_group_v1000
+        })
+        .cloned()
+        .collect();
+
+    if !solo_ids.is_empty() && used_ids.iter().any(|id| id == "v1000") {
+        let group_target: Vec<String> = solo_ids.iter().take(3).cloned().collect();
+        for (_, _, voices, _) in raw_main.iter_mut().chain(raw_bg.iter_mut()) {
+            if voices.iter().any(|v| v == "v1000") {
+                let mut next = Vec::new();
+                for v in voices.iter() {
+                    if v == "v1000" {
+                        for gv in &group_target {
+                            if !next.contains(gv) {
+                                next.push(gv.clone());
+                            }
+                        }
+                    } else if !next.contains(v) {
+                        next.push(v.clone());
+                    }
+                }
+                *voices = next;
+            }
+        }
+        used_ids.retain(|id| id != "v1000");
+    }
+
+    // Order declared agents first, then any undeclared IDs encountered on lines
+    let mut ordered_used: Vec<String> = Vec::new();
+    for agent in declared_agents {
+        if used_ids.contains(&agent.id) && !ordered_used.contains(&agent.id) {
+            ordered_used.push(agent.id.clone());
+        }
+    }
+    for id in &used_ids {
+        if !ordered_used.contains(id) {
+            ordered_used.push(id.clone());
+        }
+    }
+
+    let used_set: HashSet<&str> = ordered_used.iter().map(String::as_str).collect();
+    let mut decls = Vec::new();
+
+    for (pos, id) in ordered_used.iter().enumerate() {
+        let role = match pos {
+            0 => VoiceRole::Primary,
+            1 => VoiceRole::Secondary,
+            _ => VoiceRole::Tertiary,
+        };
+
+        if let Some(&idx) = agent_idx_by_id.get(id.as_str()) {
+            let agent = &declared_agents[idx];
+            let mut entries: Vec<(AgentKind, String)> = Vec::new();
+
+            if let Some(ref actor_id) = agent.actor {
+                if !used_set.contains(actor_id.as_str()) {
+                    if let Some(&actor_idx) = agent_idx_by_id.get(actor_id.as_str()) {
+                        for actor_name in &declared_agents[actor_idx].names {
+                            entries.push((AgentKind::Person, actor_name.clone()));
+                        }
+                    }
+                }
+            }
+            for name in &agent.names {
+                entries.push((agent.kind, name.clone()));
+            }
+
+            if entries.is_empty() {
+                decls.push(RawVoiceDecl {
+                    id: id.clone(),
+                    role: Some(role),
+                    kind: Some(agent.kind),
+                    singer: None,
+                });
+            } else {
+                for (i, (k, name)) in entries.into_iter().take(4).enumerate() {
+                    decls.push(RawVoiceDecl {
+                        id: id.clone(),
+                        role: if i == 0 { Some(role) } else { None },
+                        kind: Some(k),
+                        singer: Some(name),
+                    });
+                }
+            }
+        } else {
+            decls.push(RawVoiceDecl {
+                id: id.clone(),
+                role: Some(role),
+                kind: Some(AgentKind::Person),
+                singer: None,
+            });
+        }
+    }
+
+    decls
+}
+
 fn parse_ttml_metadata(
     meta_el: &XmlElement,
     metadata: &mut RawMetadata,
     artists: &mut Vec<String>,
     songwriters: &mut Vec<String>,
-    declared_voices: &mut HashMap<String, usize>,
+    declared_agents: &mut Vec<ParsedTtmlAgent>,
+    agent_idx_by_id: &mut HashMap<String, usize>,
 ) {
     for child in meta_el.children.iter().filter_map(as_element) {
         match child.local_name() {
@@ -182,40 +345,7 @@ fn parse_ttml_metadata(
                     metadata.title = Some(text);
                 }
             }
-            "agent" => {
-                if let Some(id) = child.attr_exact_or_prefixed("xml", "id").map(str::trim) {
-                    if !id.is_empty() {
-                        let role_attr = child.attr("type").unwrap_or("person").trim();
-                        let role = match role_attr {
-                            "group" => VoiceRole::Group,
-                            _ => infer_role_from_id(id, metadata.voices.len()),
-                        };
-                        let singer = child
-                            .children
-                            .iter()
-                            .filter_map(as_element)
-                            .find(|c| c.local_name() == "name")
-                            .map(|c| c.text_content().trim().to_string())
-                            .filter(|s| !s.is_empty());
-
-                        if let Some(&idx) = declared_voices.get(id) {
-                            if let Some(name) = singer {
-                                if metadata.voices[idx].singer.is_none() {
-                                    metadata.voices[idx].singer = Some(name);
-                                }
-                            }
-                        } else {
-                            let idx = metadata.voices.len();
-                            declared_voices.insert(id.to_string(), idx);
-                            metadata.voices.push(RawVoiceDecl {
-                                id: id.to_string(),
-                                role,
-                                singer,
-                            });
-                        }
-                    }
-                }
-            }
+            "agent" => register_ttml_agent(child, declared_agents, agent_idx_by_id),
             "meta" => {
                 if let (Some(key), Some(val)) = (child.attr("key"), child.attr("value")) {
                     let val = val.trim();
@@ -259,18 +389,66 @@ fn parse_ttml_metadata(
     }
 }
 
-fn infer_role_from_id(id: &str, existing_count: usize) -> VoiceRole {
-    match id {
-        "v1000" | "group" => VoiceRole::Group,
-        "v2" => VoiceRole::Secondary,
-        "v3" => VoiceRole::Tertiary,
-        "v1" | "default" => VoiceRole::Primary,
-        _ => match existing_count {
-            0 => VoiceRole::Primary,
-            1 => VoiceRole::Secondary,
-            2 => VoiceRole::Tertiary,
-            _ => VoiceRole::Group,
-        },
+fn register_ttml_agent(
+    child: &XmlElement,
+    declared_agents: &mut Vec<ParsedTtmlAgent>,
+    agent_idx_by_id: &mut HashMap<String, usize>,
+) {
+    let Some(id) = child.attr_exact_or_prefixed("xml", "id").map(str::trim) else {
+        return;
+    };
+    if id.is_empty() {
+        return;
+    }
+
+    let kind = match child.attr("type").unwrap_or("person").trim() {
+        "character" => AgentKind::Character,
+        "group" | "organization" => AgentKind::Group,
+        _ => AgentKind::Person,
+    };
+
+    let mut names = Vec::new();
+    let mut actor = None;
+    for sub in child.children.iter().filter_map(as_element) {
+        match sub.local_name() {
+            "name" => {
+                let n = sub.text_content().trim().to_string();
+                if !n.is_empty() && !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+            "actor" => {
+                if actor.is_none() {
+                    actor = sub
+                        .attr("agent")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(&idx) = agent_idx_by_id.get(id) {
+        let existing = &mut declared_agents[idx];
+        for n in names {
+            if !existing.names.contains(&n) {
+                existing.names.push(n);
+            }
+        }
+        if existing.actor.is_none() {
+            existing.actor = actor;
+        }
+    } else {
+        let idx = declared_agents.len();
+        agent_idx_by_id.insert(id.to_string(), idx);
+        declared_agents.push(ParsedTtmlAgent {
+            id: id.to_string(),
+            kind,
+            names,
+            actor,
+        });
     }
 }
 
@@ -294,7 +472,7 @@ fn collect_body_paragraphs(
             }
             "p" => {
                 let p = parse_paragraph(child, inherited_begin)?;
-                if !p.main_segments.is_empty() || !p.bg_items.is_empty() {
+                if p.begin.is_some() || !p.main_segments.is_empty() || !p.bg_items.is_empty() {
                     out.push((p, inherited_end));
                 }
             }
@@ -302,6 +480,12 @@ fn collect_body_paragraphs(
         }
     }
     Ok(())
+}
+
+fn parse_agent_attr(el: &XmlElement) -> Vec<String> {
+    el.attr_exact_or_prefixed("ttm", "agent")
+        .map(|s| s.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 fn parse_paragraph(
@@ -315,15 +499,17 @@ fn parse_paragraph(
         .flatten()
         .or(inherited_begin);
     let end = resolve_end_or_dur(p_el, begin)?;
-    let voice = p_el
-        .attr_exact_or_prefixed("ttm", "agent")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let voices = parse_agent_attr(p_el);
 
     let mut main_segments = Vec::new();
     let mut bg_items = Vec::new();
-    collect_inline_nodes(&p_el.children, begin, &mut main_segments, &mut bg_items)?;
+    collect_inline_nodes(
+        &p_el.children,
+        begin,
+        &voices,
+        &mut main_segments,
+        &mut bg_items,
+    )?;
 
     if main_segments
         .iter()
@@ -347,7 +533,7 @@ fn parse_paragraph(
     Ok(ParsedP {
         begin,
         end,
-        voice,
+        voices,
         main_segments,
         bg_items,
     })
@@ -356,6 +542,7 @@ fn parse_paragraph(
 fn collect_inline_nodes(
     nodes: &[XmlNode],
     parent_begin: Option<Duration>,
+    parent_voices: &[String],
     segments: &mut Vec<(Option<Duration>, Option<Duration>, String)>,
     bg_items: &mut Vec<ParsedBg>,
 ) -> Result<(), ConversionError> {
@@ -408,17 +595,26 @@ fn collect_inline_nodes(
                     let bg_begin = el.attr("begin").map(parse_ttml_time).transpose()?.flatten();
                     let bg_end_attr = el.attr("end").map(parse_ttml_time).transpose()?.flatten();
                     let bg_dur_attr = el.attr("dur").map(parse_ttml_time).transpose()?.flatten();
+                    let bg_voices = {
+                        let own = parse_agent_attr(el);
+                        if own.is_empty() {
+                            parent_voices.to_vec()
+                        } else {
+                            own
+                        }
+                    };
 
                     let mut bg_segs = Vec::new();
                     let mut nested_bgs = Vec::new();
                     collect_inline_nodes(
                         &el.children,
                         bg_begin.or(parent_begin),
+                        &bg_voices,
                         &mut bg_segs,
                         &mut nested_bgs,
                     )?;
                     bg_segs.retain(|(b, e, t)| b.is_some() || e.is_some() || !t.is_empty());
-                    if !bg_segs.is_empty() {
+                    if !bg_segs.is_empty() || bg_begin.is_some() {
                         let first_span_begin = bg_segs.iter().find_map(|(b, _, _)| *b);
                         let resolved_begin = bg_begin.or(first_span_begin).or(parent_begin);
                         let bg_end = bg_end_attr.or_else(|| {
@@ -427,6 +623,7 @@ fn collect_inline_nodes(
                         bg_items.push(ParsedBg {
                             begin: bg_begin,
                             end: bg_end,
+                            voices: bg_voices,
                             segments: bg_segs,
                         });
                     }
@@ -444,7 +641,13 @@ fn collect_inline_nodes(
                     .any(|c| c.local_name() == "span");
 
                 if has_child_spans && span_begin.is_none() {
-                    collect_inline_nodes(&el.children, parent_begin, segments, bg_items)?;
+                    collect_inline_nodes(
+                        &el.children,
+                        parent_begin,
+                        parent_voices,
+                        segments,
+                        bg_items,
+                    )?;
                 } else {
                     let span_text = extract_span_text(el);
                     if !span_text.is_empty() || span_begin.is_some() {
@@ -538,11 +741,11 @@ fn build_segments(
 
 fn finalize_track_lines(
     kind: LineKind,
-    items: &[(Duration, Option<Duration>, Option<String>, Vec<Segment>)],
+    items: &[(Duration, Option<Duration>, Vec<String>, Vec<Segment>)],
     track_length: Option<Duration>,
     out: &mut Vec<RawLine>,
 ) {
-    for (i, (offset, explicit_end, voice, segments)) in items.iter().enumerate() {
+    for (i, (offset, explicit_end, voices, segments)) in items.iter().enumerate() {
         let last_seg_offset = segments.last().map(|s| s.offset).unwrap_or(Duration::ZERO);
         let duration = if let Some(end) = explicit_end {
             end.saturating_sub(*offset)
@@ -569,7 +772,7 @@ fn finalize_track_lines(
             kind,
             offset: *offset,
             duration,
-            voice: voice.clone(),
+            voices: voices.clone(),
             segments: segments.clone(),
         });
     }

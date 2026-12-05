@@ -14,7 +14,7 @@ pub struct Line {
     pub kind: LineKind,
     pub offset: Duration,
     pub duration: Duration,
-    pub voice: VoiceId,
+    pub voices: Vec<VoiceId>,
     pub segments: Vec<Segment>,
 }
 
@@ -25,5 +25,17 @@ impl Line {
 
     pub fn is_bg(&self) -> bool {
         self.kind == LineKind::Background
+    }
+
+    pub fn voices(&self) -> &[VoiceId] {
+        &self.voices
+    }
+
+    pub fn is_group(&self) -> bool {
+        self.voices.len() > 1
+    }
+
+    pub fn text(&self) -> String {
+        self.segments.iter().map(|s| s.text.as_str()).collect()
     }
 }

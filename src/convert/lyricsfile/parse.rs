@@ -14,6 +14,7 @@ struct NormalizedLineInput {
     offset: Duration,
     explicit_end: Option<Duration>,
     segments: Vec<Segment>,
+    is_empty: bool,
 }
 
 pub(super) fn parse_lyricsfile(input: &str) -> Result<Mlyr, ConversionError> {
@@ -73,7 +74,20 @@ pub(super) fn parse_lyricsfile(input: &str) -> Result<Mlyr, ConversionError> {
     }
     parsed_lines.sort_by_key(|l| l.offset);
 
-    let raw_lines = finalize_lines(&parsed_lines, metadata.length);
+    let mut non_empty: Vec<NormalizedLineInput> = Vec::with_capacity(parsed_lines.len());
+    for cur in parsed_lines {
+        if cur.is_empty {
+            if let Some(prev) = non_empty.last_mut() {
+                if prev.explicit_end.is_none() && cur.offset > prev.offset {
+                    prev.explicit_end = Some(cur.offset);
+                }
+            }
+        } else {
+            non_empty.push(cur);
+        }
+    }
+
+    let raw_lines = finalize_lines(&non_empty, metadata.length);
     let raw_mlyr = RawMlyr {
         metadata,
         lyrics_offset,
@@ -151,10 +165,13 @@ fn parse_line(line: LyricsfileLine) -> Result<NormalizedLineInput, ConversionErr
         segs
     };
 
+    let is_empty = segments.is_empty() || segments.iter().all(|s| s.text.trim().is_empty());
+
     Ok(NormalizedLineInput {
         offset: line_start,
         explicit_end,
         segments,
+        is_empty,
     })
 }
 
@@ -192,7 +209,7 @@ fn finalize_lines(parsed: &[NormalizedLineInput], length: Option<Duration>) -> V
             kind: LineKind::Main,
             offset: cur.offset,
             duration,
-            voice: None,
+            voices: Vec::new(),
             segments: cur.segments.clone(),
         });
     }

@@ -119,11 +119,15 @@ impl MlyrBuilder {
         // Deduplicate and merge voices by VoiceId
         if !metadata.voices.is_empty() {
             let mut merged_voices: Vec<Voice> = Vec::new();
-            let mut index_by_id: HashMap<VoiceId, usize> = HashMap::new();
+            let mut index_by_id: HashMap<String, usize> = HashMap::new();
 
             for voice in metadata.voices {
-                if let Some(&idx) = index_by_id.get(&voice.id) {
+                let lower_id = voice.id.as_str().to_ascii_lowercase();
+                if let Some(&idx) = index_by_id.get(&lower_id) {
                     let existing = &mut merged_voices[idx];
+                    if existing.id != voice.id {
+                        return Err(ValidationError::DuplicateVoiceId { id: voice.id });
+                    }
                     if existing.role != voice.role {
                         return Err(ValidationError::ConflictingVoiceRole {
                             id: voice.id,
@@ -132,12 +136,14 @@ impl MlyrBuilder {
                         });
                     }
                     for singer in voice.singers {
-                        if !existing.singers.contains(&singer) {
+                        if !existing.singers.iter().any(|s| {
+                            s.name.eq_ignore_ascii_case(&singer.name) && s.kind == singer.kind
+                        }) {
                             existing.singers.push(singer);
                         }
                     }
                 } else {
-                    index_by_id.insert(voice.id.clone(), merged_voices.len());
+                    index_by_id.insert(lower_id, merged_voices.len());
                     merged_voices.push(voice);
                 }
             }
@@ -150,8 +156,21 @@ impl MlyrBuilder {
             if !has_explicit_default {
                 let default_target = metadata.default_voice();
                 for line in &mut lines {
-                    if line.voice.is_default() {
-                        line.voice = default_target.clone();
+                    if line.voices.is_empty() {
+                        line.voices.push(default_target.clone());
+                    } else if line.voices.iter().any(|v| v.is_default()) {
+                        let mut resolved: Vec<VoiceId> = Vec::with_capacity(line.voices.len());
+                        for v in &line.voices {
+                            let target = if v.is_default() {
+                                default_target.clone()
+                            } else {
+                                v.clone()
+                            };
+                            if !resolved.contains(&target) {
+                                resolved.push(target);
+                            }
+                        }
+                        line.voices = resolved;
                     }
                 }
             }
