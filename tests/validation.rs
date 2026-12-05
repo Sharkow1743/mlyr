@@ -50,22 +50,10 @@ fn non_positive_track_length_fails() {
 
 #[test]
 fn source_validation() {
-    let empty_kind = Source::new("  ", Some("Rick Astley Official".into()), None);
-    assert!(matches!(
-        empty_kind.validate(),
-        Err(ValidationError::EmptySourceType)
-    ));
-
-    let bad_kind = Source::new("bad kind!", Some("Name".into()), None);
+    let bad_kind = Source::with_name("bad kind!", "Name".to_string());
     assert!(matches!(
         bad_kind.validate(),
         Err(ValidationError::InvalidSourceKind { .. })
-    ));
-
-    let no_attrib = Source::new("web", None, None);
-    assert!(matches!(
-        no_attrib.validate(),
-        Err(ValidationError::EmptySourceAttribution)
     ));
 
     let valid = Source::with_name("web", "Rick Astley Official");

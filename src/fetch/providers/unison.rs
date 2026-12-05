@@ -79,22 +79,22 @@ impl UnisonProvider {
         let mut sources = Vec::new();
         if let Some(sub) = item.submitter {
             if let Some(name) = sub.display_name.filter(|n| !n.trim().is_empty()) {
-                let curator_url = sub
+                if let Some(curator_url) = sub
                     .key_id
                     .filter(|k| !k.trim().is_empty())
-                    .map(|k| format!("{}/curator/{k}", self.base_url));
-                sources.push(Source::new("submitter", Some(name), curator_url));
+                    .map(|k| format!("{}/curator/{k}", self.base_url))
+                {
+                    sources.push(Source::new("submitter", name, curator_url))
+                } else {
+                    sources.push(Source::with_name("submitter", name))
+                }
             }
         }
         if let Some(isrc) = item.isrc.filter(|s| !s.trim().is_empty()) {
-            sources.push(Source::new("id", Some("isrc".to_string()), Some(isrc)));
+            sources.push(Source::new("id", "isrc".to_string(), isrc));
         }
         if let Some(vid) = item.video_id.as_deref().filter(|v| !v.trim().is_empty()) {
-            sources.push(Source::new(
-                "id",
-                Some("youtube".to_string()),
-                Some(vid.to_string()),
-            ));
+            sources.push(Source::new("id", "youtube".to_string(), vid.to_string()));
         }
 
         let fetched_meta = FetchedMetadata {

@@ -847,15 +847,11 @@ fn extract_track_meta(track: Option<&Value>) -> (FetchedMetadata, Option<String>
     if let Some(id) = t.get("commontrack_id").and_then(Value::as_u64) {
         sources.push(Source::new(
             "id",
-            Some("musixmatch_commontrack".to_string()),
-            Some(id.to_string()),
+            "musixmatch_commontrack".to_string(),
+            id.to_string(),
         ));
     } else if let Some(id) = t.get("track_id").and_then(Value::as_u64) {
-        sources.push(Source::new(
-            "id",
-            Some("musixmatch".to_string()),
-            Some(id.to_string()),
-        ));
+        sources.push(Source::new("id", "musixmatch".to_string(), id.to_string()));
     }
 
     (

@@ -15,11 +15,11 @@ use super::{
 };
 
 pub fn default_postprocess(provider_id: &str, builder: &mut MlyrBuilder, raw: &RawCandidate) {
-    let provider_source = Source::new(
-        "provider",
-        Some(provider_id.to_string()),
-        raw.source_url.clone(),
-    );
+    let provider_source = if let Some(source_url) = raw.source_url.clone() {
+        Source::new("provider", provider_id.to_string(), source_url)
+    } else {
+        Source::with_name("provider", provider_id.to_string())
+    };
 
     {
         let meta = builder.metadata_mut();

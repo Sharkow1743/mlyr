@@ -63,11 +63,7 @@ impl LrclibProvider {
             artist: rec.artist_name,
             album: rec.album_name,
             length,
-            sources: vec![Source::new(
-                "id",
-                Some("lrclib".to_string()),
-                Some(rec.id.to_string()),
-            )],
+            sources: vec![Source::new("id", "lrclib".to_string(), rec.id.to_string())],
         };
 
         Some(

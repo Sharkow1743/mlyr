@@ -362,8 +362,8 @@ fn parse_ttml_metadata(
                         "isrc" | "appleMusicId" | "ncmMusicId" | "qqMusicId" | "spotifyId" => {
                             metadata.sources.push(Source::new(
                                 "id",
-                                Some(key.to_string()),
-                                Some(val.to_string()),
+                                key.to_string(),
+                                val.to_string(),
                             ));
                         }
                         _ => {}
