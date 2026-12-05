@@ -27,6 +27,30 @@ pub(super) fn strip_bg_marker(s: &str) -> Option<&str> {
     None
 }
 
+fn find_bg_block_close(body: &str, open_bracket_idx: usize) -> Option<usize> {
+    let rest = &body[open_bracket_idx + 1..];
+    if !(rest.starts_with("bg:") || rest.starts_with("BG:")) {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    let mut depth = 1usize;
+    let mut j = open_bracket_idx + 4;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
 pub(super) fn extract_inline_bg_blocks(body: &str) -> (String, Vec<String>) {
     let mut main_out = String::with_capacity(body.len());
     let mut bg_blocks = Vec::new();
@@ -35,14 +59,11 @@ pub(super) fn extract_inline_bg_blocks(body: &str) -> (String, Vec<String>) {
 
     while i < bytes.len() {
         if bytes[i] == b'[' {
-            let rest = &body[i + 1..];
-            if rest.starts_with("bg:") || rest.starts_with("BG:") {
-                if let Some(close_rel) = rest.find(']') {
-                    let inner = rest[3..close_rel].trim().to_string();
-                    bg_blocks.push(inner);
-                    i += 1 + close_rel + 1;
-                    continue;
-                }
+            if let Some(close) = find_bg_block_close(body, i) {
+                let inner = body[i + 4..close].trim().to_string();
+                bg_blocks.push(inner);
+                i = close + 1;
+                continue;
             }
         }
         let ch = body[i..].chars().next().unwrap();
@@ -98,6 +119,10 @@ pub(super) fn contains_inline_word_timestamp(body: &str) -> bool {
                 }
             }
         } else if bytes[i] == b'[' {
+            if let Some(close) = find_bg_block_close(body, i) {
+                i = close + 1;
+                continue;
+            }
             if let Some(rel) = body[i + 1..].find(']') {
                 if parse_lrc_timestamp(&body[i + 1..i + 1 + rel]).is_some() {
                     return true;
@@ -160,11 +185,13 @@ pub(super) fn parse_inline_segments(
     }
 
     let base = line_offset.or(first_ts).unwrap_or(Duration::ZERO);
+    let mut last_offset = Duration::ZERO;
     let segments = raw_tokens
         .into_iter()
-        .map(|(ts_opt, text)| Segment {
-            offset: ts_opt.unwrap_or(base).saturating_sub(base),
-            text,
+        .map(|(ts_opt, text)| {
+            let offset = ts_opt.unwrap_or(base).saturating_sub(base).max(last_offset);
+            last_offset = offset;
+            Segment { offset, text }
         })
         .collect();
 

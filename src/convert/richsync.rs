@@ -36,6 +36,15 @@ impl LyricsConverter for Richsync {
             let line_offset = secs_to_duration(mxm_line.ts, "ts")?;
             let line_end = secs_to_duration(mxm_line.te, "te")?;
 
+            let is_empty_line = if mxm_line.l.is_empty() {
+                mxm_line.x.trim().is_empty()
+            } else {
+                mxm_line.l.iter().all(|w| w.c.trim().is_empty())
+            };
+            if is_empty_line {
+                continue;
+            }
+
             if line_end <= line_offset {
                 return Err(ConversionError::InvalidFormat {
                     format_name: "Richsync",
@@ -47,15 +56,19 @@ impl LyricsConverter for Richsync {
             }
             let duration = line_end - line_offset;
 
-            let segments = if mxm_line.l.is_empty() && !mxm_line.x.is_empty() {
+            let segments = if mxm_line.l.is_empty() {
                 vec![Segment {
                     offset: Duration::ZERO,
                     text: mxm_line.x,
                 }]
             } else {
                 let mut segs = Vec::with_capacity(mxm_line.l.len());
+                let mut last_offset = Duration::ZERO;
                 for word in mxm_line.l {
-                    let word_offset = secs_to_duration(word.o, "o")?;
+                    let word_offset = secs_to_duration(word.o, "o")?
+                        .max(last_offset)
+                        .min(duration);
+                    last_offset = word_offset;
                     segs.push(Segment {
                         offset: word_offset,
                         text: word.c,
@@ -63,10 +76,6 @@ impl LyricsConverter for Richsync {
                 }
                 segs
             };
-
-            if segments.is_empty() || segments.iter().all(|s| s.text.trim().is_empty()) {
-                continue;
-            }
 
             raw_lines.push(RawLine {
                 kind: LineKind::Main,

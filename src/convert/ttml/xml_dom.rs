@@ -33,7 +33,9 @@ impl XmlElement {
         let prefixed = format!("{prefix_hint}:{local}");
         self.attrs
             .iter()
-            .find(|(k, _)| k == &prefixed || k == local || local_name(k) == local)
+            .find(|(k, _)| k == &prefixed)
+            .or_else(|| self.attrs.iter().find(|(k, _)| k == local))
+            .or_else(|| self.attrs.iter().find(|(k, _)| local_name(k) == local))
             .map(|(_, v)| v.as_str())
     }
 

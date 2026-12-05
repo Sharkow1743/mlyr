@@ -19,28 +19,32 @@ impl SignedTimestamp {
 
     pub fn backward(magnitude: Duration) -> Self {
         Self {
-            negative: true,
+            negative: !magnitude.is_zero(),
             magnitude,
         }
     }
 
     pub fn parse(input: &str) -> Result<Self, FormatError> {
-        if let Some(rest) = input.strip_prefix('-') {
-            Ok(Self {
-                negative: true,
-                magnitude: parse_timestamp(rest)?,
-            })
-        } else if let Some(rest) = input.strip_prefix('+') {
-            Ok(Self {
-                negative: false,
-                magnitude: parse_timestamp(rest)?,
-            })
+        let (negative, rest) = if let Some(r) = input.strip_prefix('-') {
+            (true, r)
+        } else if let Some(r) = input.strip_prefix('+') {
+            (false, r)
         } else {
-            Ok(Self {
-                negative: false,
-                magnitude: parse_timestamp(input)?,
-            })
+            (false, input)
+        };
+
+        if rest.is_empty() {
+            return Err(FormatError::InvalidTimestamp {
+                input: input.to_string(),
+                reason: "timestamp cannot be empty",
+            });
         }
+
+        let magnitude = parse_timestamp(rest)?;
+        Ok(Self {
+            negative: negative && !magnitude.is_zero(),
+            magnitude,
+        })
     }
 }
 
@@ -95,6 +99,13 @@ pub fn parse_timestamp(input: &str) -> Result<Duration, FormatError> {
         }
         None => (rest, None),
     };
+
+    if mins_str.is_some() && sec_str.is_empty() {
+        return Err(FormatError::InvalidTimestamp {
+            input: input.to_string(),
+            reason: "seconds required after ':'",
+        });
+    }
 
     let secs: u64 = if sec_str.is_empty() {
         0

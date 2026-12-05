@@ -324,7 +324,7 @@ impl MusixmatchProvider {
         if let Some(c) = set_cookie {
             let mut guard = self.cached_session.lock().await;
             if let Some(ref mut session) = *guard {
-                session.cookie = Some(c);
+                session.cookie = merge_cookie_header(session.cookie.as_deref(), Some(&c));
             }
         }
         match outcome {
@@ -411,8 +411,8 @@ impl MusixmatchProvider {
 
             if let Some(c) = set_cookie {
                 let mut guard = self.cached_session.lock().await;
-                if let Some(ref mut sess) = *guard {
-                    sess.cookie = Some(c);
+                if let Some(ref mut session) = *guard {
+                    session.cookie = merge_cookie_header(session.cookie.as_deref(), Some(&c));
                 }
             }
 
@@ -463,6 +463,7 @@ impl MusixmatchProvider {
                             hint.map(|h| format!(" (hint: {h})")).unwrap_or_default()
                         ),
                     });
+                    break;
                 }
             }
         }
@@ -864,4 +865,36 @@ fn extract_track_meta(track: Option<&Value>) -> (FetchedMetadata, Option<String>
         },
         source_url,
     )
+}
+
+fn merge_cookie_header(existing: Option<&str>, incoming: Option<&str>) -> Option<String> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for src in [existing, incoming].into_iter().flatten() {
+        for part in src.split(';') {
+            let trimmed = part.trim();
+            if let Some((name, val)) = trimmed.split_once('=') {
+                let name = name.trim();
+                let val = val.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                if let Some(slot) = pairs.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+                    slot.1 = val.to_string();
+                } else {
+                    pairs.push((name.to_string(), val.to_string()));
+                }
+            }
+        }
+    }
+    if pairs.is_empty() {
+        None
+    } else {
+        Some(
+            pairs
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
 }

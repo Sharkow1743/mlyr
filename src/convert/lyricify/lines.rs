@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::format::SignedTimestamp;
 use crate::format::normalize::{RawLine, RawMetadata, RawMlyr, normalize_raw_mlyr};
 use crate::model::{LineKind, Mlyr, Segment};
 use crate::{ConversionError, LyricsConverter, define_lyrics_type};
@@ -17,15 +18,15 @@ impl LyricsConverter for LyricifyLines {
     fn to_mlyr(lyl: Self) -> Result<Mlyr, ConversionError> {
         let content = lyl.0.strip_prefix('\u{FEFF}').unwrap_or(&lyl.0);
         let mut metadata = RawMetadata::default();
-        let mut raw_lines = Vec::new();
-        let mut prev_bg_end: Option<Duration> = None;
+        let mut lyrics_offset: Option<SignedTimestamp> = None;
+        let mut parsed_entries: Vec<(Duration, Duration, String)> = Vec::new();
 
         for raw_line in content.lines() {
             let line = raw_line.trim();
             if line.is_empty() || line.eq_ignore_ascii_case("[type:LyricifyLines]") {
                 continue;
             }
-            if try_parse_lyricify_metadata(line, &mut metadata) == Some(true) {
+            if try_parse_lyricify_metadata(line, &mut metadata, &mut lyrics_offset) == Some(true) {
                 continue;
             }
 
@@ -41,27 +42,7 @@ impl LyricsConverter for LyricifyLines {
                             let offset = Duration::from_millis(start_ms);
                             let end = Duration::from_millis(end_ms);
                             let duration = end.saturating_sub(offset).max(MIN_LINE_DURATION);
-
-                            let is_paren_bg = is_wrapped_in_parens(text.trim())
-                                && prev_bg_end.is_none_or(|pe| offset >= pe);
-
-                            let kind = if is_paren_bg {
-                                prev_bg_end = Some(offset + duration);
-                                LineKind::Background
-                            } else {
-                                LineKind::Main
-                            };
-
-                            raw_lines.push(RawLine {
-                                kind,
-                                offset,
-                                duration,
-                                voices: Vec::new(),
-                                segments: vec![Segment {
-                                    offset: Duration::ZERO,
-                                    text: text.to_string(),
-                                }],
-                            });
+                            parsed_entries.push((offset, duration, text.to_string()));
                             continue;
                         }
                     }
@@ -71,6 +52,52 @@ impl LyricsConverter for LyricifyLines {
             return Err(ConversionError::InvalidFormat {
                 format_name: "LyricifyLines",
                 message: format!("Invalid Lyricify Lines entry: '{line}'"),
+            });
+        }
+
+        if let Some(shift) = lyrics_offset {
+            if !parsed_entries.is_empty() && !shift.magnitude.is_zero() {
+                if shift.negative {
+                    let min_offset = parsed_entries
+                        .iter()
+                        .map(|(o, _, _)| *o)
+                        .min()
+                        .unwrap_or(Duration::ZERO);
+                    let effective = shift.magnitude.min(min_offset);
+                    for (offset, _, _) in &mut parsed_entries {
+                        *offset -= effective;
+                    }
+                } else {
+                    for (offset, _, _) in &mut parsed_entries {
+                        *offset = offset.saturating_add(shift.magnitude);
+                    }
+                }
+            }
+        }
+
+        let mut raw_lines = Vec::with_capacity(parsed_entries.len());
+        let mut prev_bg_end: Option<Duration> = None;
+
+        for (offset, duration, text) in parsed_entries {
+            let is_paren_bg =
+                is_wrapped_in_parens(text.trim()) && prev_bg_end.is_none_or(|pe| offset >= pe);
+
+            let kind = if is_paren_bg {
+                prev_bg_end = Some(offset + duration);
+                LineKind::Background
+            } else {
+                LineKind::Main
+            };
+
+            raw_lines.push(RawLine {
+                kind,
+                offset,
+                duration,
+                voices: Vec::new(),
+                segments: vec![Segment {
+                    offset: Duration::ZERO,
+                    text,
+                }],
             });
         }
 

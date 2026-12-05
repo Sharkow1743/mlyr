@@ -1,11 +1,16 @@
 use std::time::Duration;
 
+use crate::format::SignedTimestamp;
 use crate::format::normalize::RawMetadata;
 use crate::model::{Mlyr, Source};
 
 pub(super) const MIN_LINE_DURATION: Duration = Duration::from_millis(1);
 
-pub(super) fn try_parse_lyricify_metadata(line: &str, metadata: &mut RawMetadata) -> Option<bool> {
+pub(super) fn try_parse_lyricify_metadata(
+    line: &str,
+    metadata: &mut RawMetadata,
+    lyrics_offset: &mut Option<SignedTimestamp>,
+) -> Option<bool> {
     if !(line.starts_with('[') && line.ends_with(']')) {
         return None;
     }
@@ -18,25 +23,41 @@ pub(super) fn try_parse_lyricify_metadata(line: &str, metadata: &mut RawMetadata
     let val_trimmed = val.trim().to_string();
 
     match key_lower.as_str() {
-        "ti" | "title" if !val_trimmed.is_empty() => {
-            metadata.title = Some(val_trimmed);
+        "ti" | "title" => {
+            if !val_trimmed.is_empty() {
+                metadata.title = Some(val_trimmed);
+            }
             Some(true)
         }
-        "ar" | "artist" if !val_trimmed.is_empty() => {
-            metadata.artist = Some(val_trimmed);
+        "ar" | "artist" => {
+            if !val_trimmed.is_empty() {
+                metadata.artist = Some(val_trimmed);
+            }
             Some(true)
         }
-        "al" | "album" if !val_trimmed.is_empty() => {
-            metadata.album = Some(val_trimmed);
+        "al" | "album" => {
+            if !val_trimmed.is_empty() {
+                metadata.album = Some(val_trimmed);
+            }
             Some(true)
         }
-        "by" | "author" | "tool" if !val_trimmed.is_empty() => {
-            metadata
-                .sources
-                .push(Source::with_name(key_lower, val_trimmed));
+        "by" | "author" | "tool" => {
+            if !val_trimmed.is_empty() {
+                metadata
+                    .sources
+                    .push(Source::with_name(key_lower, val_trimmed));
+            }
             Some(true)
         }
-        "offset" => Some(true),
+        "offset" => {
+            if let Ok(ms) = val_trimmed.parse::<i64>() {
+                *lyrics_offset = Some(SignedTimestamp {
+                    negative: ms < 0,
+                    magnitude: Duration::from_millis(ms.unsigned_abs()),
+                });
+            }
+            Some(true)
+        }
         _ => None,
     }
 }

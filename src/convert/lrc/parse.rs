@@ -53,7 +53,8 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
         }
 
         if let Some(bg_inner) = strip_standalone_bg_bracket(raw_line) {
-            let (segments, first_ts, explicit_end) = parse_inline_segments(bg_inner, None);
+            let (bg_voices, bg_body) = extract_voice_prefix(bg_inner);
+            let (segments, first_ts, explicit_end) = parse_inline_segments(bg_body, None);
             let offset = first_ts.ok_or_else(|| ConversionError::InvalidFormat {
                 format_name: "Lrc",
                 message: format!("Background tag lacks timestamp: '{raw_line}'"),
@@ -65,7 +66,7 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
                     kind: LineKind::Background,
                     offset,
                     explicit_end,
-                    voices: Vec::new(),
+                    voices: bg_voices,
                     segments,
                     parenthesized_bg_candidate: false,
                 });
@@ -112,8 +113,14 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
                 );
             }
         } else if let Some(bg_inner) = strip_bg_marker(main_trimmed) {
+            let (bg_voices, bg_body) = extract_voice_prefix(bg_inner);
+            let eff_voices = if bg_voices.is_empty() {
+                voices.clone()
+            } else {
+                bg_voices
+            };
             for &ts in &line_timestamps {
-                let (segments, first_ts, explicit_end) = parse_inline_segments(bg_inner, Some(ts));
+                let (segments, first_ts, explicit_end) = parse_inline_segments(bg_body, Some(ts));
                 let offset = first_ts.unwrap_or(ts);
                 if is_empty_segments(&segments) {
                     close_previous_entry(&mut parsed_entries, Some(LineKind::Background), offset);
@@ -122,7 +129,7 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
                         kind: LineKind::Background,
                         offset,
                         explicit_end,
-                        voices: voices.clone(),
+                        voices: eff_voices.clone(),
                         segments,
                         parenthesized_bg_candidate: false,
                     });
@@ -149,8 +156,14 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
 
         let parent_ts = line_timestamps[0];
         for bg_inner in inline_bgs {
+            let (bg_voices, bg_body) = extract_voice_prefix(&bg_inner);
+            let eff_voices = if bg_voices.is_empty() {
+                voices.clone()
+            } else {
+                bg_voices
+            };
             let (segments, first_ts, explicit_end) =
-                parse_inline_segments(&bg_inner, Some(parent_ts));
+                parse_inline_segments(bg_body, Some(parent_ts));
             let offset = first_ts.unwrap_or(parent_ts);
             if is_empty_segments(&segments) {
                 close_previous_entry(&mut parsed_entries, Some(LineKind::Background), offset);
@@ -159,10 +172,36 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
                     kind: LineKind::Background,
                     offset,
                     explicit_end,
-                    voices: voices.clone(),
+                    voices: eff_voices,
                     segments,
                     parenthesized_bg_candidate: false,
                 });
+            }
+        }
+    }
+
+    if let Some(shift) = lyrics_offset {
+        if !parsed_entries.is_empty() && !shift.magnitude.is_zero() {
+            if shift.negative {
+                let min_offset = parsed_entries
+                    .iter()
+                    .map(|e| e.offset)
+                    .min()
+                    .unwrap_or(Duration::ZERO);
+                let effective = shift.magnitude.min(min_offset);
+                for entry in &mut parsed_entries {
+                    entry.offset -= effective;
+                    if let Some(ref mut end) = entry.explicit_end {
+                        *end = end.saturating_sub(effective);
+                    }
+                }
+            } else {
+                for entry in &mut parsed_entries {
+                    entry.offset = entry.offset.saturating_add(shift.magnitude);
+                    if let Some(ref mut end) = entry.explicit_end {
+                        *end = end.saturating_add(shift.magnitude);
+                    }
+                }
             }
         }
     }
@@ -172,6 +211,19 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
 
     let voice_decls = resolve_lrc_voices(&mut parsed_entries);
     let lines = finalize_durations(&parsed_entries, metadata.length)?;
+
+    if let Some(shift) = lyrics_offset {
+        if !shift.negative && !shift.magnitude.is_zero() {
+            if let Some(ref mut track_len) = metadata.length {
+                let max_end = lines
+                    .iter()
+                    .map(|l| l.end())
+                    .max()
+                    .unwrap_or(Duration::ZERO);
+                *track_len = (*track_len).max(max_end);
+            }
+        }
+    }
 
     let mut builder = MlyrBuilder::new();
     if let Some(ti) = metadata.title {
@@ -192,10 +244,6 @@ pub(super) fn parse_lrc(input: &str) -> Result<Mlyr, ConversionError> {
     }
 
     builder = builder.add_lines(lines);
-    if let Some(offset) = lyrics_offset {
-        builder = builder.shift(offset);
-    }
-
     Ok(builder.build()?)
 }
 
@@ -209,13 +257,15 @@ fn close_previous_entry(
     ts: Duration,
 ) {
     let target = match kind_filter {
-        Some(k) => entries.iter_mut().rfind(|e| e.kind == k),
-        None => entries.last_mut(),
+        Some(k) => entries
+            .iter_mut()
+            .rfind(|e| e.kind == k && e.explicit_end.is_none() && ts > e.offset),
+        None => entries
+            .iter_mut()
+            .rfind(|e| e.explicit_end.is_none() && ts > e.offset),
     };
     if let Some(prev) = target {
-        if prev.explicit_end.is_none() && ts > prev.offset {
-            prev.explicit_end = Some(ts);
-        }
+        prev.explicit_end = Some(ts);
     }
 }
 
@@ -233,11 +283,35 @@ fn resolve_lrc_voices(entries: &mut [ParsedLrcEntry]) -> Vec<(String, VoiceRole,
         }
     }
 
-    non_group_ids.sort();
+    non_group_ids.sort_by_key(|id| {
+        id.strip_prefix('v')
+            .or_else(|| id.strip_prefix('V'))
+            .and_then(|d| d.parse::<u64>().ok())
+            .unwrap_or(u64::MAX)
+    });
+
+    if non_group_ids.len() > 3 {
+        let kept: Vec<String> = non_group_ids[..3].to_vec();
+        let fallback = kept[2].clone();
+        for entry in entries.iter_mut() {
+            let mut next = Vec::with_capacity(entry.voices.len());
+            for v in &entry.voices {
+                let mapped = if v == "v1000" || kept.contains(v) {
+                    v.clone()
+                } else {
+                    fallback.clone()
+                };
+                if !next.contains(&mapped) {
+                    next.push(mapped);
+                }
+            }
+            entry.voices = next;
+        }
+        non_group_ids = kept;
+    }
 
     // If `v1000` is used alongside solo voices, expand `v1000` into a multi-voice group line
-    // (keeping total declared voices <= 3). If `v1000` is the only or <=3 voice with no >3 issue,
-    // keep it as a Group-kind voice only when <= 2 solo voices exist and `v1000` wasn't meant as all.
+    // (keeping total declared voices <= 3).
     let expand_v1000 = has_v1000 && !non_group_ids.is_empty();
     if expand_v1000 {
         let group_target: Vec<String> = non_group_ids.iter().take(3).cloned().collect();
@@ -349,13 +423,17 @@ fn apply_metadata_tag(
 fn split_leading_timestamps(raw_line: &str) -> (Vec<Duration>, &str) {
     let mut idx = 0;
     let mut timestamps = Vec::new();
-    while raw_line[idx..].starts_with('[') {
-        if let Some(close_idx) = raw_line[idx..].find(']') {
-            let ts_str = &raw_line[idx + 1..idx + close_idx];
-            if let Some(duration) = parse_lrc_timestamp(ts_str) {
-                timestamps.push(duration);
-                idx += close_idx + 1;
-                continue;
+    loop {
+        let rest = raw_line[idx..].trim_start_matches([' ', '\t']);
+        let skipped = raw_line.len() - idx - rest.len();
+        if rest.starts_with('[') {
+            if let Some(close_idx) = rest.find(']') {
+                let ts_str = &rest[1..close_idx];
+                if let Some(duration) = parse_lrc_timestamp(ts_str) {
+                    timestamps.push(duration);
+                    idx += skipped + close_idx + 1;
+                    continue;
+                }
             }
         }
         break;

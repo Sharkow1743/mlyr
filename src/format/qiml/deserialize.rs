@@ -11,21 +11,35 @@ use qiml::model::{Document, Node, NodeBody, ParamValue};
 pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
     let doc: Document = qiml::from_str(input)?;
 
-    if let Some(ref header) = doc.header {
-        if !header.eq_ignore_ascii_case("mlyr") {
+    match doc.header.as_deref() {
+        Some(header) if header.eq_ignore_ascii_case("mlyr") => {}
+        Some(header) => {
             return Err(FormatError::QimlDeserialize(format!(
                 "Invalid document header '!{header}', expected '!mlyr'"
             )));
+        }
+        None => {
+            return Err(FormatError::QimlDeserialize(
+                "Missing required '!mlyr' document header".to_string(),
+            ));
         }
     }
 
     let mut metadata = RawMetadata::default();
     let mut raw_lines = Vec::new();
     let mut lyrics_offset: Option<SignedTimestamp> = None;
+    let mut seen_metadata = false;
+    let mut seen_lyrics = false;
 
     for node in doc.nodes {
         match node.name.as_str() {
             "metadata" => {
+                if seen_metadata {
+                    return Err(FormatError::QimlDeserialize(
+                        "Duplicate 'metadata' block".to_string(),
+                    ));
+                }
+                seen_metadata = true;
                 reject_unknown_params(&node, &[])?;
 
                 let children = match node.body {
@@ -229,6 +243,12 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
                 }
             }
             "lyrics" => {
+                if seen_lyrics {
+                    return Err(FormatError::QimlDeserialize(
+                        "Duplicate 'lyrics' block".to_string(),
+                    ));
+                }
+                seen_lyrics = true;
                 reject_unknown_params(&node, &["offset"])?;
                 if let Some(offset_str) = get_opt_str(&node, "offset")? {
                     lyrics_offset = Some(SignedTimestamp::parse(offset_str)?);
@@ -308,7 +328,11 @@ pub(crate) fn parse_qiml(input: &str) -> Result<Mlyr, FormatError> {
                     });
                 }
             }
-            _ => {}
+            other => {
+                return Err(FormatError::QimlDeserialize(format!(
+                    "Unknown top-level node '{other}', expected 'metadata' or 'lyrics'"
+                )));
+            }
         }
     }
 

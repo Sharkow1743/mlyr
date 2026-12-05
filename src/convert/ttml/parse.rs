@@ -76,9 +76,10 @@ pub(super) fn parse_ttml(input: &str) -> Result<Mlyr, ConversionError> {
         }
     }
     if !songwriters.is_empty() {
-        metadata
-            .sources
-            .push(Source::with_name("songwriter", songwriters.join(", ")));
+        let src = Source::with_name("songwriter", songwriters.join(", "));
+        if !metadata.sources.contains(&src) {
+            metadata.sources.push(src);
+        }
     }
 
     let body = root
@@ -129,8 +130,10 @@ pub(super) fn parse_ttml(input: &str) -> Result<Mlyr, ConversionError> {
                 let segments = build_segments(line_begin, p.main_segments);
                 raw_main.push((line_begin, line_end, p.voices.clone(), segments));
             }
-        } else if let Some(ts) = p.begin {
-            close_prev_track_line(&mut raw_main, ts);
+        } else if p.bg_items.is_empty() {
+            if let Some(ts) = p.begin {
+                close_prev_track_line(&mut raw_main, ts);
+            }
         }
 
         for bg in p.bg_items {
@@ -171,14 +174,22 @@ pub(super) fn parse_ttml(input: &str) -> Result<Mlyr, ConversionError> {
     raw_main.sort_by_key(|(b, _, _, _)| *b);
     raw_bg.sort_by_key(|(b, _, _, _)| *b);
 
-    let mut raw_lines = Vec::with_capacity(raw_main.len() + raw_bg.len());
-    finalize_track_lines(LineKind::Main, &raw_main, metadata.length, &mut raw_lines);
+    let mut main_lines = Vec::with_capacity(raw_main.len());
+    finalize_track_lines(LineKind::Main, &raw_main, metadata.length, &mut main_lines);
+    normalize_main_overlaps(&mut main_lines);
+
+    let mut bg_lines = Vec::with_capacity(raw_bg.len());
     finalize_track_lines(
         LineKind::Background,
         &raw_bg,
         metadata.length,
-        &mut raw_lines,
+        &mut bg_lines,
     );
+    normalize_bg_overlaps(&mut bg_lines);
+
+    let mut raw_lines = Vec::with_capacity(main_lines.len() + bg_lines.len());
+    raw_lines.extend(main_lines);
+    raw_lines.extend(bg_lines);
 
     let raw_mlyr = RawMlyr {
         metadata,
@@ -200,6 +211,101 @@ fn close_prev_track_line(
     if let Some(prev) = lines.last_mut() {
         if prev.1.is_none() && ts > prev.0 {
             prev.1 = Some(ts);
+        }
+    }
+}
+
+fn last_seg_offset(line: &RawLine) -> Duration {
+    line.segments
+        .last()
+        .map(|s| s.offset)
+        .unwrap_or(Duration::ZERO)
+}
+
+fn rebase_line_start(line: &mut RawLine, new_offset: Duration) {
+    if new_offset <= line.offset {
+        return;
+    }
+    let delta = new_offset - line.offset;
+    let old_end = line.offset + line.duration;
+    line.offset = new_offset;
+    let mut last_seg = Duration::ZERO;
+    for seg in &mut line.segments {
+        let shifted = seg.offset.saturating_sub(delta).max(last_seg);
+        seg.offset = shifted;
+        last_seg = shifted;
+    }
+    line.duration = old_end
+        .saturating_sub(new_offset)
+        .max(MIN_LINE_DURATION)
+        .max(last_seg);
+}
+
+fn normalize_bg_overlaps(bg_lines: &mut [RawLine]) {
+    bg_lines.sort_by_key(|l| (l.offset, l.duration));
+    for i in 1..bg_lines.len() {
+        let prev_end = bg_lines[i - 1].offset + bg_lines[i - 1].duration;
+        if bg_lines[i].offset < prev_end {
+            let prev_min_dur = last_seg_offset(&bg_lines[i - 1]).max(MIN_LINE_DURATION);
+            let prev_min_end = bg_lines[i - 1].offset + prev_min_dur;
+            if bg_lines[i].offset >= prev_min_end {
+                bg_lines[i - 1].duration = bg_lines[i].offset - bg_lines[i - 1].offset;
+            } else {
+                bg_lines[i - 1].duration = prev_min_dur;
+                rebase_line_start(&mut bg_lines[i], prev_min_end);
+            }
+        }
+    }
+}
+
+fn normalize_main_overlaps(main_lines: &mut Vec<RawLine>) {
+    let max_iters = main_lines.len().saturating_mul(4).saturating_add(4);
+    for _ in 0..max_iters {
+        main_lines.sort_by_key(|l| (l.offset, l.duration));
+        let mut changed = false;
+
+        for i in 0..main_lines.len() {
+            if i >= 1 {
+                let prev_off = main_lines[i - 1].offset;
+                let prev_end = prev_off + main_lines[i - 1].duration;
+                let curr_off = main_lines[i].offset;
+                let curr_end = curr_off + main_lines[i].duration;
+
+                if curr_off < prev_end && curr_end < prev_end {
+                    let prev_min_dur = last_seg_offset(&main_lines[i - 1]).max(MIN_LINE_DURATION);
+                    let prev_min_end = prev_off + prev_min_dur;
+                    if curr_end >= prev_min_end {
+                        main_lines[i - 1].duration = curr_end - prev_off;
+                    } else {
+                        main_lines[i].duration = prev_end - curr_off;
+                    }
+                    changed = true;
+                    break;
+                }
+            }
+
+            if i >= 2 {
+                let prev2_off = main_lines[i - 2].offset;
+                let prev2_end = prev2_off + main_lines[i - 2].duration;
+                let curr_off = main_lines[i].offset;
+
+                if curr_off < prev2_end {
+                    let prev2_min_dur = last_seg_offset(&main_lines[i - 2]).max(MIN_LINE_DURATION);
+                    let prev2_min_end = prev2_off + prev2_min_dur;
+                    if curr_off >= prev2_min_end {
+                        main_lines[i - 2].duration = curr_off - prev2_off;
+                    } else {
+                        main_lines[i - 2].duration = prev2_min_dur;
+                        rebase_line_start(&mut main_lines[i], prev2_min_end);
+                    }
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        if !changed {
+            break;
         }
     }
 }
@@ -347,26 +453,64 @@ fn parse_ttml_metadata(
             }
             "agent" => register_ttml_agent(child, declared_agents, agent_idx_by_id),
             "meta" => {
-                if let (Some(key), Some(val)) = (child.attr("key"), child.attr("value")) {
-                    let val = val.trim();
-                    if val.is_empty() {
-                        continue;
+                let Some(key) = child.attr("key").map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let attr_val = child
+                    .attr("value")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let text_body = {
+                    let t = child.text_content();
+                    let trimmed = t.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
                     }
-                    match key {
-                        "musicName" => metadata.title = Some(val.to_string()),
-                        "artists" => artists.push(val.to_string()),
-                        "album" => metadata.album = Some(val.to_string()),
-                        "ttmlAuthorGithubLogin" | "ttmlAuthorGithub" => {
-                            metadata.sources.push(Source::with_name(key, val));
+                };
+
+                match key {
+                    "musicName" => {
+                        if let Some(val) = attr_val.or(text_body) {
+                            metadata.title = Some(val);
                         }
-                        "isrc" | "appleMusicId" | "ncmMusicId" | "qqMusicId" | "spotifyId" => {
-                            metadata.sources.push(Source::new(
-                                "id",
-                                key.to_string(),
-                                val.to_string(),
-                            ));
+                    }
+                    "artists" => {
+                        if let Some(val) = attr_val.or(text_body) {
+                            artists.push(val);
                         }
-                        _ => {}
+                    }
+                    "album" => {
+                        if let Some(val) = attr_val.or(text_body) {
+                            metadata.album = Some(val);
+                        }
+                    }
+                    "isrc"
+                    | "appleMusicId"
+                    | "ncmMusicId"
+                    | "qqMusicId"
+                    | "spotifyId"
+                    | "lrclib"
+                    | "musixmatch"
+                    | "musixmatch_commontrack"
+                    | "youtube"
+                    | "tidal" => {
+                        if let Some(content) = text_body.or(attr_val) {
+                            let src = Source::new("id", key.to_string(), content);
+                            if !metadata.sources.contains(&src) {
+                                metadata.sources.push(src);
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Ok(src) = Source::with_name_or_content(key, attr_val, text_body)
+                            && src.validate().is_ok()
+                            && !metadata.sources.contains(&src)
+                        {
+                            metadata.sources.push(src);
+                        }
                     }
                 }
             }
@@ -517,16 +661,6 @@ fn parse_paragraph(
     {
         main_segments.clear();
     } else {
-        if let Some(first) = main_segments.first_mut() {
-            if first.0.is_none() && first.1.is_none() && first.2.contains('\n') {
-                first.2 = first.2.trim_start().to_string();
-            }
-        }
-        if let Some(last) = main_segments.last_mut() {
-            if last.0.is_none() && last.1.is_none() && last.2.contains('\n') {
-                last.2 = last.2.trim_end().to_string();
-            }
-        }
         main_segments.retain(|(b, e, t)| b.is_some() || e.is_some() || !t.is_empty());
     }
 
@@ -539,6 +673,31 @@ fn parse_paragraph(
     })
 }
 
+fn is_ignored_inline_element(el: &XmlElement) -> bool {
+    if el.local_name() == "br" {
+        return false;
+    }
+    if el.local_name() != "span" {
+        return true;
+    }
+    let role = el.attr_exact_or_prefixed("ttm", "role").unwrap_or("");
+    if matches!(
+        role,
+        "x-translation" | "x-roman" | "x-bg" | "lyric:background"
+    ) {
+        return true;
+    }
+    let ruby_role = el.attr_exact_or_prefixed("tts", "ruby").unwrap_or("");
+    matches!(ruby_role, "text" | "delimiter")
+}
+
+fn has_following_main_content(nodes: &[XmlNode]) -> bool {
+    nodes.iter().any(|n| match n {
+        XmlNode::Text(t) => !t.trim().is_empty(),
+        XmlNode::Element(el) => !is_ignored_inline_element(el),
+    })
+}
+
 fn collect_inline_nodes(
     nodes: &[XmlNode],
     parent_begin: Option<Duration>,
@@ -546,14 +705,26 @@ fn collect_inline_nodes(
     segments: &mut Vec<(Option<Duration>, Option<Duration>, String)>,
     bg_items: &mut Vec<ParsedBg>,
 ) -> Result<(), ConversionError> {
-    for node in nodes {
+    for (idx, node) in nodes.iter().enumerate() {
         match node {
             XmlNode::Text(raw_text) => {
-                let text = if raw_text.contains('\n') || raw_text.contains('\r') {
+                let has_newline = raw_text.contains('\n') || raw_text.contains('\r');
+                let mut text = if has_newline {
                     if raw_text.trim().is_empty() {
-                        continue;
+                        if segments.is_empty() || !has_following_main_content(&nodes[idx + 1..]) {
+                            continue;
+                        }
+                        " ".to_string()
+                    } else {
+                        let mut norm = normalize_multiline_xml_text(raw_text);
+                        if segments.is_empty() {
+                            norm = norm.trim_start().to_string();
+                        }
+                        if !has_following_main_content(&nodes[idx + 1..]) {
+                            norm = norm.trim_end().to_string();
+                        }
+                        norm
                     }
-                    normalize_multiline_xml_text(raw_text)
                 } else {
                     raw_text.clone()
                 };
@@ -563,11 +734,24 @@ fn collect_inline_nodes(
                 }
                 if text.chars().all(|c| c == ' ') {
                     if let Some(prev) = segments.last_mut() {
-                        prev.2.push_str(&text);
+                        if !(has_newline && prev.2.ends_with(' ')) {
+                            prev.2.push_str(&text);
+                        }
+                        continue;
+                    }
+                    if has_newline {
                         continue;
                     }
                 }
-                segments.push((None, None, text));
+                if has_newline
+                    && text.starts_with(' ')
+                    && segments.last().is_some_and(|prev| prev.2.ends_with(' '))
+                {
+                    text = text.trim_start().to_string();
+                }
+                if !text.is_empty() {
+                    segments.push((None, None, text));
+                }
             }
             XmlNode::Element(el) => {
                 if el.local_name() == "br" {
@@ -676,7 +860,15 @@ fn extract_span_text(el: &XmlElement) -> String {
     let mut out = String::new();
     for child in &el.children {
         match child {
-            XmlNode::Text(t) => out.push_str(t),
+            XmlNode::Text(t) => {
+                if t.contains('\n') || t.contains('\r') {
+                    if !t.trim().is_empty() {
+                        out.push_str(&normalize_multiline_xml_text(t));
+                    }
+                } else {
+                    out.push_str(t);
+                }
+            }
             XmlNode::Element(sub) => {
                 let role = sub.attr_exact_or_prefixed("ttm", "role").unwrap_or("");
                 let ruby = sub.attr_exact_or_prefixed("tts", "ruby").unwrap_or("");

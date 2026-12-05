@@ -41,16 +41,30 @@ pub(crate) fn serialize_qiml(mlyr: &Mlyr, compact: bool) -> Result<String, Forma
                         .with_enum("role", role_str)
                         .with_enum("kind", agent_kind_str(voice.kind)),
                 );
+            } else if voice.singers[0].kind != voice.kind {
+                meta_children.push(
+                    Node::leaf("voice")
+                        .with_key_value("id", voice.id.as_str())
+                        .with_enum("role", role_str)
+                        .with_enum("kind", agent_kind_str(voice.kind)),
+                );
+                for singer in &voice.singers {
+                    let mut v_node =
+                        Node::value("voice", &singer.name).with_key_value("id", voice.id.as_str());
+                    if singer.kind != voice.kind {
+                        v_node = v_node.with_enum("kind", agent_kind_str(singer.kind));
+                    }
+                    meta_children.push(v_node);
+                }
             } else {
-                let base_kind = voice.singers[0].kind;
                 for (idx, singer) in voice.singers.iter().enumerate() {
                     let mut v_node =
                         Node::value("voice", &singer.name).with_key_value("id", voice.id.as_str());
                     if idx == 0 {
                         v_node = v_node
                             .with_enum("role", role_str)
-                            .with_enum("kind", agent_kind_str(singer.kind));
-                    } else if singer.kind != base_kind {
+                            .with_enum("kind", agent_kind_str(voice.kind));
+                    } else if singer.kind != voice.kind {
                         v_node = v_node.with_enum("kind", agent_kind_str(singer.kind));
                     }
                     meta_children.push(v_node);

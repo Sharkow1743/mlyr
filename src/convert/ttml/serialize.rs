@@ -104,23 +104,56 @@ fn write_head(out: &mut String, mlyr: &Mlyr, nl: &str, t1: &str, t2: &str, t3: &
             escape_xml_attr(album)
         ));
     }
+    const KNOWN_ID_KEYS: &[&str] = &[
+        "isrc",
+        "appleMusicId",
+        "ncmMusicId",
+        "qqMusicId",
+        "spotifyId",
+        "lrclib",
+        "musixmatch",
+        "musixmatch_commontrack",
+        "youtube",
+        "tidal",
+    ];
+
     for src in &mlyr.metadata.sources {
-        if let Some(val) = src.name.as_deref().or(src.content.as_deref()) {
-            let key = src
-                .name
-                .as_deref()
-                .filter(|_| src.kind == "id")
-                .unwrap_or(&src.kind);
-            let attr_val = if src.kind == "id" {
-                src.content.as_deref().unwrap_or(val)
-            } else {
-                val
-            };
+        if src.kind == "id"
+            && let Some(ref name) = src.name
+            && let Some(ref content) = src.content
+            && KNOWN_ID_KEYS.contains(&name.as_str())
+        {
             out.push_str(&format!(
                 "{t3}<amll:meta key=\"{}\" value=\"{}\"/>{nl}",
-                escape_xml_attr(key),
-                escape_xml_attr(attr_val)
+                escape_xml_attr(name),
+                escape_xml_attr(content)
             ));
+        } else {
+            match (src.name.as_deref(), src.content.as_deref()) {
+                (Some(name), Some(content)) => {
+                    out.push_str(&format!(
+                        "{t3}<amll:meta key=\"{}\" value=\"{}\">{}</amll:meta>{nl}",
+                        escape_xml_attr(&src.kind),
+                        escape_xml_attr(name),
+                        escape_xml_text(content)
+                    ));
+                }
+                (Some(name), None) => {
+                    out.push_str(&format!(
+                        "{t3}<amll:meta key=\"{}\" value=\"{}\"/>{nl}",
+                        escape_xml_attr(&src.kind),
+                        escape_xml_attr(name)
+                    ));
+                }
+                (None, Some(content)) => {
+                    out.push_str(&format!(
+                        "{t3}<amll:meta key=\"{}\">{}</amll:meta>{nl}",
+                        escape_xml_attr(&src.kind),
+                        escape_xml_text(content)
+                    ));
+                }
+                (None, None) => {}
+            }
         }
     }
 
@@ -158,19 +191,10 @@ fn write_body_div(
 
     for bg_idx in bg_indices {
         let bg = &mlyr.lyrics.lines[bg_idx];
-        let host = main_indices
-            .iter()
-            .copied()
-            .rfind(|&m_idx| {
-                let m = &mlyr.lyrics.lines[m_idx];
-                m.offset <= bg.offset && bg.offset <= m.end()
-            })
-            .or_else(|| {
-                main_indices.iter().copied().find(|&m_idx| {
-                    let m = &mlyr.lyrics.lines[m_idx];
-                    bg.offset <= m.offset && bg.end() >= m.offset
-                })
-            });
+        let host = main_indices.iter().copied().rfind(|&m_idx| {
+            let m = &mlyr.lyrics.lines[m_idx];
+            m.offset <= bg.offset && bg.end() <= m.end()
+        });
 
         if let Some(m_idx) = host {
             attached_bgs.entry(m_idx).or_default().push(bg);

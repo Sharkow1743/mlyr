@@ -190,8 +190,26 @@ impl MlyrBuilder {
                         line.offset -= effective;
                     }
                 } else {
+                    let mut max_end = Duration::ZERO;
                     for line in &mut lines {
-                        line.offset += shift.magnitude;
+                        line.offset = line.offset.checked_add(shift.magnitude).ok_or(
+                            ValidationError::TimestampOverflow {
+                                kind: line.kind,
+                                offset: line.offset,
+                                duration: line.duration,
+                            },
+                        )?;
+                        let end = line.offset.checked_add(line.duration).ok_or(
+                            ValidationError::TimestampOverflow {
+                                kind: line.kind,
+                                offset: line.offset,
+                                duration: line.duration,
+                            },
+                        )?;
+                        max_end = max_end.max(end);
+                    }
+                    if let Some(ref mut track_length) = metadata.length {
+                        *track_length = (*track_length).max(max_end);
                     }
                 }
             }

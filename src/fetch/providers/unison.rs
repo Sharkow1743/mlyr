@@ -325,10 +325,19 @@ impl LyricsProvider for UnisonProvider {
                     return Ttml::to_mlyr(Ttml(raw.payload.clone()));
                 }
                 #[cfg(feature = "richsync")]
-                if raw.payload.trim_start().starts_with('{')
-                    || raw.payload.trim_start().starts_with('[')
                 {
-                    return Richsync::to_mlyr(Richsync(raw.payload.clone()));
+                    let trimmed = raw.payload.trim_start();
+                    if trimmed.starts_with('{') || trimmed.starts_with("[{") {
+                        return Richsync::to_mlyr(Richsync(raw.payload.clone()));
+                    }
+                    if trimmed.starts_with("[\n")
+                        || trimmed.starts_with("[\r")
+                        || trimmed.starts_with("[ ")
+                    {
+                        if let Ok(mlyr) = Richsync::to_mlyr(Richsync(raw.payload.clone())) {
+                            return Ok(mlyr);
+                        }
+                    }
                 }
                 #[cfg(feature = "lrc")]
                 {

@@ -59,7 +59,7 @@ pub(super) fn parse_lyricsfile(input: &str) -> Result<Mlyr, ConversionError> {
         magnitude: Duration::from_millis(ms.unsigned_abs()),
     });
 
-    let metadata = RawMetadata {
+    let mut metadata = RawMetadata {
         title: clean_opt(doc.metadata.title),
         artist: clean_opt(doc.metadata.artist),
         album: clean_opt(doc.metadata.album),
@@ -87,10 +87,50 @@ pub(super) fn parse_lyricsfile(input: &str) -> Result<Mlyr, ConversionError> {
         }
     }
 
+    if let Some(shift) = lyrics_offset {
+        if !non_empty.is_empty() && !shift.magnitude.is_zero() {
+            if shift.negative {
+                let min_offset = non_empty
+                    .iter()
+                    .map(|l| l.offset)
+                    .min()
+                    .unwrap_or(Duration::ZERO);
+                let effective = shift.magnitude.min(min_offset);
+                for line in &mut non_empty {
+                    line.offset -= effective;
+                    if let Some(ref mut end) = line.explicit_end {
+                        *end = end.saturating_sub(effective);
+                    }
+                }
+            } else {
+                for line in &mut non_empty {
+                    line.offset = line.offset.saturating_add(shift.magnitude);
+                    if let Some(ref mut end) = line.explicit_end {
+                        *end = end.saturating_add(shift.magnitude);
+                    }
+                }
+            }
+        }
+    }
+
     let raw_lines = finalize_lines(&non_empty, metadata.length);
+
+    if let Some(shift) = lyrics_offset {
+        if !shift.negative && !shift.magnitude.is_zero() {
+            if let Some(ref mut track_len) = metadata.length {
+                let max_end = raw_lines
+                    .iter()
+                    .map(|l| l.offset + l.duration)
+                    .max()
+                    .unwrap_or(Duration::ZERO);
+                *track_len = (*track_len).max(max_end);
+            }
+        }
+    }
+
     let raw_mlyr = RawMlyr {
         metadata,
-        lyrics_offset,
+        lyrics_offset: None,
         lines: raw_lines,
     };
 

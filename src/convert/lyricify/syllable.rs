@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::format::SignedTimestamp;
 use crate::format::normalize::{RawLine, RawMetadata, RawMlyr, RawVoiceDecl, normalize_raw_mlyr};
 use crate::model::{AgentKind, LineKind, Mlyr, Segment, VoiceRole};
 use crate::{ConversionError, LyricsConverter, define_lyrics_type};
@@ -16,8 +17,8 @@ impl LyricsConverter for LyricifySyllable {
     fn to_mlyr(lys: Self) -> Result<Mlyr, ConversionError> {
         let content = lys.0.strip_prefix('\u{FEFF}').unwrap_or(&lys.0);
         let mut metadata = RawMetadata::default();
+        let mut lyrics_offset: Option<SignedTimestamp> = None;
         let mut raw_lines = Vec::new();
-        let mut used_duet = false;
         let mut used_v1 = false;
         let mut used_v2 = false;
 
@@ -26,7 +27,7 @@ impl LyricsConverter for LyricifySyllable {
             if line.is_empty() || line.eq_ignore_ascii_case("[type:LyricifySyllable]") {
                 continue;
             }
-            if try_parse_lyricify_metadata(line, &mut metadata) == Some(true) {
+            if try_parse_lyricify_metadata(line, &mut metadata, &mut lyrics_offset) == Some(true) {
                 continue;
             }
 
@@ -64,27 +65,35 @@ impl LyricsConverter for LyricifySyllable {
                 continue;
             }
 
-            let (kind, voices) = match prop {
-                6..=8 => {
-                    used_duet = true;
-                    used_v2 = true;
-                    (LineKind::Background, vec!["v2".to_string()])
-                }
-                3..=5 => {
-                    used_duet = true;
+            let kind = if prop >= 6 {
+                LineKind::Background
+            } else {
+                LineKind::Main
+            };
+
+            let voices = match prop % 3 {
+                1 => {
                     used_v1 = true;
-                    (LineKind::Main, vec!["v1".to_string()])
+                    vec!["v1".to_string()]
                 }
-                _ => (LineKind::Main, Vec::new()),
+                2 => {
+                    used_v2 = true;
+                    vec!["v2".to_string()]
+                }
+                _ => Vec::new(),
             };
 
             let line_start = parsed_syllables[0].0;
             let mut line_end = line_start + MIN_LINE_DURATION;
+            let mut last_offset = Duration::ZERO;
             let mut segments = Vec::with_capacity(parsed_syllables.len());
 
             for (syl_start, syl_dur, text) in parsed_syllables {
-                let rel_offset = syl_start.saturating_sub(line_start);
-                line_end = line_end.max(syl_start + syl_dur);
+                let rel_offset = syl_start.saturating_sub(line_start).max(last_offset);
+                last_offset = rel_offset;
+                line_end = line_end
+                    .max(line_start + rel_offset)
+                    .max(syl_start + syl_dur);
                 segments.push(Segment {
                     offset: rel_offset,
                     text,
@@ -102,42 +111,45 @@ impl LyricsConverter for LyricifySyllable {
             });
         }
 
-        if used_duet {
-            if used_v1 && used_v2 {
-                metadata.voices = vec![
-                    RawVoiceDecl {
-                        id: "v1".to_string(),
-                        role: Some(VoiceRole::Primary),
-                        kind: Some(AgentKind::Person),
-                        singer: None,
-                    },
-                    RawVoiceDecl {
-                        id: "v2".to_string(),
-                        role: Some(VoiceRole::Secondary),
-                        kind: Some(AgentKind::Person),
-                        singer: None,
-                    },
-                ];
-            } else if used_v1 {
-                metadata.voices = vec![RawVoiceDecl {
+        if used_v1 && used_v2 {
+            metadata.voices = vec![
+                RawVoiceDecl {
                     id: "v1".to_string(),
                     role: Some(VoiceRole::Primary),
                     kind: Some(AgentKind::Person),
                     singer: None,
-                }];
-            } else if used_v2 {
-                metadata.voices = vec![RawVoiceDecl {
+                },
+                RawVoiceDecl {
                     id: "v2".to_string(),
-                    role: Some(VoiceRole::Primary),
+                    role: Some(VoiceRole::Secondary),
                     kind: Some(AgentKind::Person),
                     singer: None,
-                }];
+                },
+            ];
+            for rl in &mut raw_lines {
+                if rl.voices.is_empty() {
+                    rl.voices = vec!["v1".to_string(), "v2".to_string()];
+                }
             }
+        } else if used_v1 {
+            metadata.voices = vec![RawVoiceDecl {
+                id: "v1".to_string(),
+                role: Some(VoiceRole::Primary),
+                kind: Some(AgentKind::Person),
+                singer: None,
+            }];
+        } else if used_v2 {
+            metadata.voices = vec![RawVoiceDecl {
+                id: "v2".to_string(),
+                role: Some(VoiceRole::Primary),
+                kind: Some(AgentKind::Person),
+                singer: None,
+            }];
         }
 
         let raw_mlyr = RawMlyr {
             metadata,
-            lyrics_offset: None,
+            lyrics_offset,
             lines: raw_lines,
         };
         Ok(normalize_raw_mlyr(raw_mlyr)?)
@@ -156,9 +168,14 @@ impl LyricsConverter for LyricifySyllable {
             .collect();
 
         for line in &mlyr.lyrics.lines {
-            let prop: u8 = if line.is_bg() {
-                7
-            } else if line.voices.len() > 1 {
+            let bg_base: u8 = if line.is_bg() {
+                6
+            } else if voice_roles.is_empty() {
+                0
+            } else {
+                3
+            };
+            let duet_part: u8 = if line.voices.len() > 1 || voice_roles.is_empty() {
                 0
             } else {
                 match line
@@ -166,11 +183,12 @@ impl LyricsConverter for LyricifySyllable {
                     .first()
                     .and_then(|vid| voice_roles.get(vid.as_str()))
                 {
-                    Some(VoiceRole::Secondary) => 5,
-                    Some(VoiceRole::Primary) if !voice_roles.is_empty() => 4,
-                    _ => 0,
+                    Some(VoiceRole::Primary) => 1,
+                    Some(VoiceRole::Secondary) => 2,
+                    Some(VoiceRole::Tertiary) | None => 0,
                 }
             };
+            let prop = bg_base + duet_part;
 
             out.push_str(&format!("[{prop}]"));
             let line_start_ms = line.offset.as_millis();

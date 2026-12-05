@@ -97,42 +97,85 @@ lyrics [
 fn test_qiml_strict_rejections() {
     // Unknown parameter on metadata (title, artist, album, length must be sub-nodes)
     for param in [
-        r#"metadata title="Song" []"#,
-        r#"metadata artist="Artist" []"#,
-        r#"metadata album="Album" []"#,
-        r#"metadata length="03:00" []"#,
+        "!mlyr\nmetadata title=\"Song\" []",
+        "!mlyr\nmetadata artist=\"Artist\" []",
+        "!mlyr\nmetadata album=\"Album\" []",
+        "!mlyr\nmetadata length=\"03:00\" []",
     ] {
         let err = Mlyr::from_qiml(param).unwrap_err().to_string();
         assert!(err.contains("Unknown parameter"), "unexpected err: {err}");
     }
 
+    // Missing !mlyr header disallowed
+    assert!(Mlyr::from_qiml("metadata [\n\ttitle | Song\n]").is_err());
+
+    // Duplicate metadata / lyrics blocks and unknown top-level nodes disallowed
+    assert!(
+        Mlyr::from_qiml("!mlyr\nmetadata [\n\ttitle | A\n]\nmetadata [\n\tartist | B\n]").is_err()
+    );
+    assert!(
+        Mlyr::from_qiml(
+            "!mlyr\nlyrics [\n\tline duration=\"1\" | A\n]\nlyrics [\n\tline duration=\"1\" | B\n]"
+        )
+        .is_err()
+    );
+    assert!(Mlyr::from_qiml("!mlyr\nlyrcs [\n\tline duration=\"1\" | A\n]").is_err());
+
     // Legacy `voices` container disallowed
-    let legacy_voices = "metadata [\n\tvoices [\n\t\tprimary id=\"v1\" | A\n\t]\n]\nlyrics [\n\tline duration=\"1\" | Hi\n]";
+    let legacy_voices = "!mlyr\nmetadata [\n\tvoices [\n\t\tprimary id=\"v1\" | A\n\t]\n]\nlyrics [\n\tline duration=\"1\" | Hi\n]";
     assert!(Mlyr::from_qiml(legacy_voices).is_err());
 
     // `singer` param disallowed on voice
-    let singer_param = "metadata [\n\tvoice id=\"v1\" role=primary singer=\"A\"\n]\nlyrics [\n\tline duration=\"1\" voice=\"v1\" | Hi\n]";
+    let singer_param = "!mlyr\nmetadata [\n\tvoice id=\"v1\" role=primary singer=\"A\"\n]\nlyrics [\n\tline duration=\"1\" voice=\"v1\" | Hi\n]";
     assert!(Mlyr::from_qiml(singer_param).is_err());
 
     // `source type="..."` disallowed (only `kind`)
-    let source_type = "metadata [\n\tsource type=\"by\" name=\"Me\"\n]";
+    let source_type = "!mlyr\nmetadata [\n\tsource type=\"by\" name=\"Me\"\n]";
     assert!(Mlyr::from_qiml(source_type).is_err());
 
     // Dynamic values must be quoted
-    let unquoted_voice_id = "metadata [\n\tvoice id=v1 role=primary | A\n]\nlyrics [\n\tline duration=\"1\" voice=\"v1\" | Hi\n]";
+    let unquoted_voice_id = "!mlyr\nmetadata [\n\tvoice id=v1 role=primary | A\n]\nlyrics [\n\tline duration=\"1\" voice=\"v1\" | Hi\n]";
     assert!(Mlyr::from_qiml(unquoted_voice_id).is_err());
 
-    let unquoted_source_kind = "metadata [\n\tsource kind=provider name=\"Unison\"\n]";
+    let unquoted_source_kind = "!mlyr\nmetadata [\n\tsource kind=provider name=\"Unison\"\n]";
     assert!(Mlyr::from_qiml(unquoted_source_kind).is_err());
 
-    let unquoted_line_voice = "metadata [\n\tvoice id=\"v1\" role=primary | A\n]\nlyrics [\n\tline duration=\"1\" voice=v1 | Hi\n]";
+    let unquoted_line_voice = "!mlyr\nmetadata [\n\tvoice id=\"v1\" role=primary | A\n]\nlyrics [\n\tline duration=\"1\" voice=v1 | Hi\n]";
     assert!(Mlyr::from_qiml(unquoted_line_voice).is_err());
 
     // Empty lines disallowed
-    let empty_line = "lyrics [\n\tline duration=\"1\" |\n]";
+    let empty_line = "!mlyr\nlyrics [\n\tline duration=\"1\" |\n]";
     assert!(Mlyr::from_qiml(empty_line).is_err());
-    let empty_node = "lyrics [\n\tline duration=\"1\"\n]";
+    let empty_node = "!mlyr\nlyrics [\n\tline duration=\"1\"\n]";
     assert!(Mlyr::from_qiml(empty_node).is_err());
+}
+
+#[test]
+fn test_qiml_voice_kind_preserved_independently_of_singer_kind() {
+    let input = r#"!mlyr
+metadata [
+	voice id="c1" role=primary kind=character
+	voice id="c1" kind=person | Actor One
+	voice id="c1" | Hero
+]
+lyrics [
+	line offset="1" duration="2" voice="c1" | Hello
+]
+"#;
+    let mlyr = Mlyr::from_qiml(input).unwrap();
+    let v = &mlyr.metadata().unwrap().voices[0];
+    assert_eq!(v.kind, AgentKind::Character);
+    assert_eq!(
+        v.singers,
+        vec![
+            Singer::new("Actor One", AgentKind::Person),
+            Singer::new("Hero", AgentKind::Character),
+        ]
+    );
+
+    let serialized = mlyr.to_qiml_formatted().unwrap();
+    let reparsed = Mlyr::from_qiml(&serialized).unwrap();
+    assert_eq!(mlyr, reparsed);
 }
 
 #[test]
