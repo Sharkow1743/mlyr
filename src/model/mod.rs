@@ -54,16 +54,70 @@ impl Mlyr {
         if self.lyrics.lines.is_empty() {
             return SyncKind::None;
         }
-        let is_word_synced = self
-            .lyrics
-            .lines
-            .iter()
-            .any(|l| l.segments.len() > 1 || l.segments.iter().any(|s| !s.offset.is_zero()));
-        if is_word_synced {
-            SyncKind::Word
-        } else {
-            SyncKind::Line
+
+        let mut has_subline_sync = false;
+        let mut total_scored_segs = 0usize;
+        let mut single_char_segs = 0usize;
+        let mut total_boundaries = 0usize;
+        let mut intra_word_splits = 0usize;
+
+        for line in &self.lyrics.lines {
+            let active: Vec<&Segment> = line
+                .segments
+                .iter()
+                .filter(|s| !s.text.trim().is_empty())
+                .collect();
+
+            if active.len() <= 1 {
+                continue;
+            }
+
+            let first_offset = active[0].offset;
+            if !active[1..].iter().any(|s| s.offset > first_offset) {
+                continue;
+            }
+
+            has_subline_sync = true;
+
+            for seg in &active {
+                let alnum_len = seg.text.chars().filter(|c| c.is_alphanumeric()).count();
+                if alnum_len > 0 {
+                    total_scored_segs += 1;
+                    if alnum_len == 1 {
+                        single_char_segs += 1;
+                    }
+                }
+            }
+
+            for pair in active.windows(2) {
+                total_boundaries += 1;
+                if let (Some(prev_last), Some(curr_first)) =
+                    (pair[0].text.chars().last(), pair[1].text.chars().next())
+                {
+                    if prev_last.is_alphanumeric()
+                        && curr_first.is_alphanumeric()
+                        && !is_cjk_char(prev_last)
+                        && !is_cjk_char(curr_first)
+                    {
+                        intra_word_splits += 1;
+                    }
+                }
+            }
         }
+
+        if !has_subline_sync {
+            return SyncKind::Line;
+        }
+
+        if total_scored_segs > 0 && single_char_segs * 100 >= total_scored_segs * 95 {
+            return SyncKind::Character;
+        }
+
+        if (intra_word_splits >= 1 && total_boundaries <= 20) || intra_word_splits >= 2 {
+            return SyncKind::Syllable;
+        }
+
+        SyncKind::Word
     }
 
     pub fn score<S: Scorer + ?Sized>(&self, query: &TrackQuery, scorer: &S) -> f32 {
@@ -123,4 +177,19 @@ impl Mlyr {
     pub fn default_voice(&self) -> VoiceId {
         self.metadata.default_voice()
     }
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x11FF   // Hangul Jamo
+        | 0x3040..=0x309F // Hiragana
+        | 0x30A0..=0x30FF // Katakana
+        | 0x3130..=0x318F // Hangul Compatibility Jamo
+        | 0x31F0..=0x31FF // Katakana Phonetic Extensions
+        | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xAC00..=0xD7AF // Hangul Syllables
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+    )
 }
